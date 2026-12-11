@@ -516,6 +516,7 @@ export class BoardContextService extends Disposable implements IBoardContextServ
 	private readonly _dynamicBoards = new Map<string, BoardProfile>();
 	private _arduinoApiAttached = false;
 
+	private _apiListenersRegistered = false;
 	private readonly _onDidChangeBoard = this._register(new Emitter<BoardProfile>());
 	public readonly onDidChangeBoard: Event<BoardProfile> = this._onDidChangeBoard.event;
 
@@ -583,8 +584,10 @@ export class BoardContextService extends Disposable implements IBoardContextServ
 					}
 				}
 
-				// 2. Listen to real-time events when user changes board or port in IDE dropdown
-				if (typeof api.onDidChange === 'function') {
+				// 2. Listen to real-time events when user changes board or port in IDE dropdown.
+				// attachArduinoApi() runs many times (startup retries, refresh), so subscribe only once.
+				if (typeof api.onDidChange === 'function' && !this._apiListenersRegistered) {
+					this._apiListenersRegistered = true;
 					try {
 						this._register(api.onDidChange('fqbn')((newFqbn: string) => {
 							console.log(`[BoardContextService] Board changed in Arduino IDE: ${newFqbn}`);

@@ -9,11 +9,18 @@ import { URL } from 'url';
 import { createServiceIdentifier } from '../../../util/common/services';
 import { Disposable } from '../../../util/vs/base/common/lifecycle';
 import { GitHubDeviceFlowAuth } from '../auth/githubDeviceFlowAuth';
+import { CancellationError } from '../../../util/vs/base/common/errors';
 
-export interface ChatMessageParam {
-	role: 'system' | 'user' | 'assistant';
-	content: string;
-}
+import { CancellationToken } from '../../../util/vs/base/common/cancellation';
+
+/**
+ * OpenAI-compatible chat message. Assistant messages may carry tool calls,
+ * and tool messages carry the result for a specific tool call id.
+ */
+export type ChatMessageParam =
+	| { readonly role: 'system' | 'user'; readonly content: string }
+	| { readonly role: 'assistant'; readonly content: string | null; readonly tool_calls?: readonly ToolCallResult[] }
+	| { readonly role: 'tool'; readonly tool_call_id: string; readonly content: string };
 
 export interface ToolDefinition {
 	type: 'function';
@@ -119,10 +126,11 @@ export interface ICopilotApiService {
 		model?: string
 	): Promise<string>;
 	streamChatWithTools(
-		messages: ChatMessageParam[],
+		messages: readonly ChatMessageParam[],
 		onChunk: (chunk: string) => void,
-		tools?: ToolDefinition[],
-		model?: string
+		tools?: readonly ToolDefinition[],
+		model?: string,
+		token?: CancellationToken
 	): Promise<ChatCompletionResponse>;
 }
 
@@ -308,32 +316,35 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 	 * Stream chat completions with OpenAI-compatible tool definitions (e.g. edit_sketch_file).
 	 */
 	public async streamChatWithTools(
-		messages: ChatMessageParam[],
+		messages: readonly ChatMessageParam[],
 		onChunk: (chunk: string) => void,
-		tools?: ToolDefinition[],
-		model?: string
+		tools?: readonly ToolDefinition[],
+		model?: string,
+		token?: CancellationToken
 	): Promise<ChatCompletionResponse> {
 		const effectiveModel = model || this.getSelectedModel();
 		let tokenInfo = await this.getCopilotToken();
 
 		try {
-			return await this.executeStreamChat(tokenInfo, messages, onChunk, tools, effectiveModel);
+			return await this.executeStreamChat(tokenInfo, messages, onChunk, tools, effectiveModel, token);
 		} catch (error: any) {
 			// If 401 Unauthorized, refresh token and retry once
-			if (error?.message && error.message.includes('401')) {
+			if (error?.message && error.message.includes('HTTP 401')) {
 				console.warn('[CopilotApiService] Token expired or rejected (401). Refreshing token and retrying...');
 				tokenInfo = await this.getCopilotToken(true);
-				return await this.executeStreamChat(tokenInfo, messages, onChunk, tools, effectiveModel);
+				return await this.executeStreamChat(tokenInfo, messages, onChunk, tools, effectiveModel, token);
 			}
+			throw error;
 		}
 	}
 
 	private executeStreamChat(
 		tokenInfo: { token: string; apiEndpoint: string },
-		messages: ChatMessageParam[],
+		messages: readonly ChatMessageParam[],
 		onChunk: (chunk: string) => void,
-		tools: ToolDefinition[] | undefined,
-		model: string
+		tools: readonly ToolDefinition[] | undefined,
+		model: string,
+		cancellationToken?: CancellationToken
 	): Promise<ChatCompletionResponse> {
 		const url = new URL('/chat/completions', tokenInfo.apiEndpoint);
 		const requestBody: any = {
@@ -349,6 +360,21 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		const payload = JSON.stringify(requestBody);
 
 		return new Promise((resolve, reject) => {
+			let settled = false;
+			const finish = (result: ChatCompletionResponse) => {
+				if (!settled) {
+					settled = true;
+					cancelListener?.dispose();
+					resolve(result);
+				}
+			};
+			const fail = (err: Error) => {
+				if (!settled) {
+					settled = true;
+					cancelListener?.dispose();
+					reject(err);
+				}
+			};
 			const req = https.request({
 				hostname: url.hostname,
 				port: 443,
@@ -369,7 +395,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 					let errBody = '';
 					res.on('data', c => errBody += c);
 					res.on('end', () => {
-						reject(new Error(`Copilot API responded with HTTP ${res.statusCode}: ${errBody}`));
+						fail(new Error(`Copilot API responded with HTTP ${res.statusCode}: ${errBody}`));
 					});
 					return;
 				}
@@ -428,7 +454,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 						const dataStr = trimmed.slice(5).trim();
 						if (dataStr === '[DONE]') {
 							const toolCalls = Array.from(accumulatedToolCalls.values());
-							resolve({
+							finish({
 								content: fullText,
 								toolCalls: toolCalls.length > 0 ? toolCalls : undefined
 							});
@@ -456,7 +482,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 						}
 					}
 					const toolCalls = Array.from(accumulatedToolCalls.values());
-					resolve({
+					finish({
 						content: fullText,
 						toolCalls: toolCalls.length > 0 ? toolCalls : undefined
 					});
@@ -464,8 +490,18 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			});
 
 			req.on('error', (err) => {
-				reject(new Error(`Failed to send request to Copilot API: ${err.message}`));
+				fail(new Error(`Failed to send request to Copilot API: ${err.message}`));
 			});
+
+			const cancelListener = cancellationToken?.onCancellationRequested(() => {
+				req.destroy();
+				fail(new CancellationError());
+			});
+			if (cancellationToken?.isCancellationRequested) {
+				req.destroy();
+				fail(new CancellationError());
+				return;
+			}
 
 			req.write(payload);
 			req.end();

@@ -3,609 +3,431 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import * as path from 'path';
 import * as vscode from 'vscode';
+import { CancellationTokenSource } from '../../../util/vs/base/common/cancellation';
+import { isCancellationError } from '../../../util/vs/base/common/errors';
 import { Emitter, Event } from '../../../util/vs/base/common/event';
 import { Disposable } from '../../../util/vs/base/common/lifecycle';
+import { AgentTool, createAgentTools, FileEditEvent, ToolArgs } from '../agent/agentTools';
+import { buildSystemPrompt, buildTurnContext, trimHistory } from '../agent/agentContext';
+import { truncateMiddle } from '../agent/textEdits';
 import { IArduinoCliService } from '../services/arduinoCliService';
 import { IBoardContextService } from '../services/boardContextService';
-import { ISketchService } from '../services/sketchService';
+import { ChatMessageParam, ICopilotApiService, ToolCallResult } from '../services/copilotApiService';
+import { ISerialSessionService } from '../services/serialSessionService';
 import { ISerialTelemetryService } from '../services/serialTelemetryService';
-import { ICopilotApiService, CopilotApiService, ChatMessageParam, EDIT_SKETCH_FILE_TOOL, SET_ACTIVE_BOARD_TOOL } from '../services/copilotApiService';
-import { ISkillsService, SkillsService } from '../services/skillsService';
-import { ArduinoToolsRegistry } from '../tools';
+import { ISketchService } from '../services/sketchService';
+import { ISkillsService } from '../services/skillsService';
+import { ArduinoCircuitDiagramTool } from '../tools/arduinoCircuitDiagramTool';
 
-export interface FileEditNotification {
-	messageId: string;
-	filename: string;
-	previousContent: string;
-	explanation: string;
+export type ToolStatus = 'running' | 'done' | 'error' | 'skipped';
+
+export interface ToolStatusEvent {
+	readonly messageId: string;
+	readonly callId: string;
+	readonly toolName: string;
+	readonly label: string;
+	readonly status: ToolStatus;
+	readonly result?: string;
 }
 
-export interface ChatMessage {
-	id: string;
-	sender: 'user' | 'assistant' | 'system';
-	text: string;
-	timestamp: number;
-	toolCalls?: Array<{
-		name: string;
-		status: 'running' | 'done' | 'error';
-		result?: string;
-	}>;
+export interface FileEditNotification extends FileEditEvent {
+	readonly messageId: string;
 }
 
+export interface ConfirmationRequest {
+	readonly messageId: string;
+	readonly confirmationId: string;
+	readonly message: string;
+}
+
+export type ConfirmationDecision = 'allow' | 'allowSession' | 'skip';
+
+const MAX_AGENT_STEPS = 25;
+const MAX_TOOL_RESULT_CHARS = 6000;
+
+interface SlashCommand {
+	readonly description: string;
+	/** Either run directly (no model call) or expand into an agent prompt. */
+	readonly run?: (arg: string, messageId: string) => Promise<string>;
+	readonly prompt?: (arg: string) => string;
+}
+
+/**
+ * Arduino agent: slash commands for direct actions, and a tool-calling loop for everything else.
+ */
 export class CopilotCliAgentBridge extends Disposable {
-	private readonly _toolsRegistry: ArduinoToolsRegistry;
 	private readonly _onDidReceiveChunk = this._register(new Emitter<{ messageId: string; chunk: string }>());
-	public readonly onDidReceiveChunk: Event<{ messageId: string; chunk: string }> = this._onDidReceiveChunk.event;
+	readonly onDidReceiveChunk: Event<{ messageId: string; chunk: string }> = this._onDidReceiveChunk.event;
 
-	private readonly _onDidUpdateToolStatus = this._register(new Emitter<{ messageId: string; toolName: string; status: 'running' | 'done' | 'error'; result?: string }>());
-	public readonly onDidUpdateToolStatus: Event<{ messageId: string; toolName: string; status: 'running' | 'done' | 'error'; result?: string }> = this._onDidUpdateToolStatus.event;
+	private readonly _onDidUpdateToolStatus = this._register(new Emitter<ToolStatusEvent>());
+	readonly onDidUpdateToolStatus: Event<ToolStatusEvent> = this._onDidUpdateToolStatus.event;
 
 	private readonly _onDidEditFile = this._register(new Emitter<FileEditNotification>());
-	public readonly onDidEditFile: Event<FileEditNotification> = this._onDidEditFile.event;
+	readonly onDidEditFile: Event<FileEditNotification> = this._onDidEditFile.event;
 
-	private readonly _conversationHistory: ChatMessage[] = [];
+	private readonly _onDidRequestConfirmation = this._register(new Emitter<ConfirmationRequest>());
+	readonly onDidRequestConfirmation: Event<ConfirmationRequest> = this._onDidRequestConfirmation.event;
+
+	private readonly _onDidFinishTurn = this._register(new Emitter<{ messageId: string }>());
+	readonly onDidFinishTurn: Event<{ messageId: string }> = this._onDidFinishTurn.event;
+
+	private readonly _tools: ReadonlyMap<string, AgentTool>;
+	private readonly _slashCommands: ReadonlyMap<string, SlashCommand>;
+	private _history: ChatMessageParam[] = [];
+	private readonly _sentFileHashes = new Map<string, string>();
+	private readonly _sessionAllowed = new Set<string>();
+	private readonly _pendingConfirmations = new Map<string, (decision: ConfirmationDecision) => void>();
+	private _cts: CancellationTokenSource | undefined;
+	private _confirmationCounter = 0;
 
 	constructor(
-		private readonly arduinoCliService: IArduinoCliService,
+		arduinoCliService: IArduinoCliService,
 		private readonly boardContextService: IBoardContextService,
 		private readonly sketchService: ISketchService,
-		private readonly serialTelemetryService: ISerialTelemetryService,
-		private readonly copilotApiService: ICopilotApiService = new CopilotApiService(),
-		private readonly skillsService: ISkillsService = new SkillsService(sketchService)
+		serialTelemetryService: ISerialTelemetryService,
+		private readonly serialSessionService: ISerialSessionService,
+		private readonly copilotApiService: ICopilotApiService,
+		private readonly skillsService: ISkillsService
 	) {
 		super();
-		this._toolsRegistry = new ArduinoToolsRegistry(
-			arduinoCliService,
-			boardContextService,
-			sketchService,
-			serialTelemetryService
-		);
-	}
-
-	public getHistory(): ChatMessage[] {
-		return [...this._conversationHistory];
-	}
-
-	public getToolsRegistry(): ArduinoToolsRegistry {
-		return this._toolsRegistry;
-	}
-
-	/**
-	 * Assemble Arduino domain system instructions
-	 */
-	public async buildSystemPrompt(): Promise<string> {
-		const board = this.boardContextService.getActiveBoard();
-		const sketchFolder = this.sketchService.getActiveSketchFolder();
-		const tabs = await this.sketchService.getSketchTabs();
-
-		let prompt = `You are Arduino Copilot, an expert AI assistant embedded in Arduino IDE.\n` +
-			`You assist developers with physical computing, microcontrollers, embedded C++, circuit wiring, and debugging.\n\n` +
-			`### Active Target Hardware:\n` +
-			`- Board: ${board.name} (FQBN: \`${board.fqbn}\`)\n` +
-			`- Architecture: ${board.architecture} (${board.clockSpeedMhz} MHz)\n` +
-			`- Logic Level: ${board.voltage}V\n` +
-			`- Available Memory: Flash: ${(board.flashBytes / 1024).toFixed(1)} KB, SRAM: ${(board.sramBytes / 1024).toFixed(1)} KB\n` +
-			`- PWM Pins: ${board.pwmPins.join(', ')}\n` +
-			`- Analog Input Pins: ${board.analogInputPins.join(', ')}\n` +
-			`- I2C: SDA=${board.i2cPins.sda}, SCL=${board.i2cPins.scl}\n` +
-			`- SPI: MOSI=${board.spiPins.mosi}, MISO=${board.spiPins.miso}, SCK=${board.spiPins.sck}\n\n`;
-
-		if (board.notes && board.notes.length > 0) {
-			prompt += `### Board Hardware Constraints:\n${board.notes.map(n => `- ${n}`).join('\n')}\n\n`;
-		}
-
-		prompt += `### Current Sketch Context:\n` +
-			`- Folder: ${sketchFolder || 'None'}\n` +
-			`- Tabs: ${tabs.map(t => t.name).join(', ') || 'No open tabs'}\n\n`;
-
-		if (tabs.length > 0) {
-			prompt += `### Active Sketch Source Code:\n`;
-			for (const tab of tabs) {
-				prompt += `\`\`\`cpp title="${tab.name}"\n${tab.content}\n\`\`\`\n\n`;
-			}
-		}
-
-		prompt += `### Guidelines:\n` +
-			`1. Write idiomatic, memory-efficient Arduino C++.\n` +
-			`2. For AVR boards (e.g. Uno, Nano, Mega), preserve SRAM by using the F() macro: Serial.print(F("text")).\n` +
-			`3. Avoid blocking delay() calls in loops; use non-blocking millis() timing whenever responsive behavior is needed.\n` +
-			`4. Always observe board logic levels (e.g. 3.3V vs 5V) and warn if external components require level shifters or pull-ups.\n` +
-			`5. You have access to Arduino tools (arduino_compile, arduino_fix_compile_errors, arduino_upload, arduino_library_manager, arduino_pinout_checker, arduino_crash_decoder, arduino_circuit_diagram).\n\n`;
-
-		const skillsPrompt = await this.skillsService.buildSkillsPrompt();
-		if (skillsPrompt) {
-			prompt += `${skillsPrompt}\n`;
-		}
-
-		return prompt;
-	}
-
-	public getSkillsService(): ISkillsService {
-		return this.skillsService;
-	}
-
-	public getCopilotApiService(): ICopilotApiService {
-		return this.copilotApiService;
-	}
-
-	/**
-	 * Process a user prompt, trigger tools as needed, and stream the response
-	 */
-	public async sendMessage(prompt: string, replyMessageId: string): Promise<string> {
-		const userMsg: ChatMessage = {
-			id: 'user_' + Date.now(),
-			sender: 'user',
-			text: prompt,
-			timestamp: Date.now()
-		};
-		this._conversationHistory.push(userMsg);
-
-		// Check for direct tool trigger phrases from UI chips or intents
-		const lower = prompt.toLowerCase().trim();
-
-		if (lower.startsWith('verify') || lower.startsWith('compile') || lower === 'verify & compile') {
-			return await this.handleCompileCommand(replyMessageId);
-		} else if (lower.startsWith('fix error') || lower.startsWith('fix compile') || lower === 'fix errors') {
-			return await this.handleFixErrorsCommand(replyMessageId);
-		} else if (lower.startsWith('upload') || lower === 'upload sketch') {
-			return await this.handleUploadCommand(replyMessageId);
-		} else if (lower.startsWith('check pinout') || lower.startsWith('pinout') || lower.startsWith('pin ')) {
-			return await this.handlePinoutCommand(prompt, replyMessageId);
-		} else if (lower.startsWith('wire') || lower.startsWith('circuit') || lower.startsWith('connect ')) {
-			return await this.handleCircuitCommand(prompt, replyMessageId);
-		} else if (lower.startsWith('set board') || lower.startsWith('switch board') || lower.startsWith('board:') || lower.startsWith('use board') || lower.startsWith('change board')) {
-			return await this.handleSetBoardCommand(prompt, replyMessageId);
-		} else if (lower === '/skills' || lower === 'skills' || lower === '/skill') {
-			return await this.handleListSkillsCommand(replyMessageId);
-		}
-
-		// Standard Conversational Flow using @github/copilot/sdk if available or domain generator
-		return await this.handleGeneralConversation(prompt, replyMessageId);
-	}
-
-	private async handleCompileCommand(messageId: string): Promise<string> {
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_compile', status: 'running' });
-		this.streamChunk(messageId, '⏳ Compiling sketch with `arduino-cli`...\n\n');
-
-		const result = await this._toolsRegistry.compileTool.execute({});
-		this._onDidUpdateToolStatus.fire({
-			messageId,
-			toolName: 'arduino_compile',
-			status: result.success ? 'done' : 'error',
-			result: result.summary
+		this._tools = createAgentTools({
+			cli: arduinoCliService,
+			board: boardContextService,
+			sketch: sketchService,
+			serial: serialSessionService,
+			telemetry: serialTelemetryService,
+			skills: skillsService,
 		});
-
-		let response = '';
-		if (result.success) {
-			response = `✅ **Compilation Succeeded**\n\n` +
-				`- **Board**: ${this.boardContextService.getActiveBoard().name}\n` +
-				(result.flashUsage ? `- **Flash (Program Storage)**: ${result.flashUsage}\n` : '') +
-				(result.ramUsage ? `- **RAM (Dynamic Memory)**: ${result.ramUsage}\n` : '') +
-				`\nYour sketch is ready to be uploaded to the board.`;
-		} else {
-			response = `❌ **Compilation Failed**\n\n` +
-				`The compiler reported the following errors:\n\`\`\`\n` +
-				(result.errors ? result.errors.join('\n') : result.rawOutput) +
-				`\n\`\`\`\n\nClick **Fix Errors** below to let Copilot diagnose and fix this code automatically.`;
-		}
-
-		this.streamChunk(messageId, response);
-		this.recordAssistantMessage(messageId, response);
-		return response;
+		this._slashCommands = this._createSlashCommands();
+		this._register({ dispose: () => this.cancel() });
 	}
 
-	private async handleFixErrorsCommand(messageId: string): Promise<string> {
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_fix_compile_errors', status: 'running' });
-		this.streamChunk(messageId, '🔍 Analyzing compiler diagnostics and sketch source tabs...\n\n');
+	get isBusy(): boolean {
+		return this._cts !== undefined;
+	}
 
-		const result = await this._toolsRegistry.fixErrorsTool.execute({});
-		this._onDidUpdateToolStatus.fire({
-			messageId,
-			toolName: 'arduino_fix_compile_errors',
-			status: 'done',
-			result: `${result.diagnostics.length} issues found`
-		});
+	getSlashCommands(): { name: string; description: string }[] {
+		return [...this._slashCommands].map(([name, c]) => ({ name, description: c.description }));
+	}
 
-		if (!result.hasErrors) {
-			const response = `✅ No compiler errors found in the current sketch! Everything builds cleanly.`;
-			this.streamChunk(messageId, response);
-			this.recordAssistantMessage(messageId, response);
-			return response;
+	cancel(): void {
+		this._cts?.cancel();
+		for (const resolve of this._pendingConfirmations.values()) {
+			resolve('skip');
 		}
+		this._pendingConfirmations.clear();
+	}
 
-		let response = `### 🛠️ Compiler Diagnosis\n\n${result.analysis}\n\n`;
-		this.streamChunk(messageId, response);
+	resolveConfirmation(confirmationId: string, decision: ConfirmationDecision): void {
+		const resolve = this._pendingConfirmations.get(confirmationId);
+		if (resolve) {
+			this._pendingConfirmations.delete(confirmationId);
+			resolve(decision);
+		}
+	}
 
-		// Now invoke Copilot with EDIT_SKETCH_FILE_TOOL to fix the code directly!
-		this.streamChunk(messageId, `⚡ **Copilot is generating and applying a direct fix...**\n\n`);
+	clearHistory(): void {
+		this._history = [];
+		this._sentFileHashes.clear();
+		this._sessionAllowed.clear();
+	}
 
+	async sendMessage(text: string, messageId: string): Promise<void> {
+		if (this._cts) {
+			this._stream(messageId, '⚠️ Still working on the previous request. Press Stop first.');
+			this._onDidFinishTurn.fire({ messageId });
+			return;
+		}
+		const cts = new CancellationTokenSource();
+		this._cts = cts;
 		try {
-			const systemPrompt = await this.buildSystemPrompt();
-			const prompt = `The sketch failed to compile with the following diagnostics:\n\`\`\`\n` +
-				(result.diagnostics.map(d => `${d.file}:${d.line}: ${d.severity}: ${d.message}`).join('\n') || result.rawOutput) +
-				`\n\`\`\`\n\nPlease fix the source code directly using the edit_sketch_file tool. Supply the corrected complete content for the affected sketch file and a concise explanation.`;
-
-			const messages: ChatMessageParam[] = [
-				{ role: 'system', content: systemPrompt },
-				{ role: 'user', content: prompt }
-			];
-
-			let editApplied = false;
-			const activeModel = this.copilotApiService.getSelectedModel();
-			const compRes = await this.copilotApiService.streamChatWithTools(
-				messages,
-				chunk => this.streamChunk(messageId, chunk),
-				[EDIT_SKETCH_FILE_TOOL],
-				activeModel
-			);
-
-			if (compRes.toolCalls && compRes.toolCalls.length > 0) {
-				for (const tc of compRes.toolCalls) {
-					if (tc.function.name === 'edit_sketch_file') {
-						try {
-							const args = JSON.parse(tc.function.arguments);
-							this._onDidUpdateToolStatus.fire({
-								messageId,
-								toolName: 'arduino_edit_sketch',
-								status: 'running',
-								result: `Editing ${args.filename}...`
-							});
-
-							const editResult = await this.sketchService.applyFileEdit(args.filename, args.updatedContent);
-							if (editResult.success) {
-								editApplied = true;
-								this._onDidUpdateToolStatus.fire({
-									messageId,
-									toolName: 'arduino_edit_sketch',
-									status: 'done',
-									result: `Applied: ${args.explanation}`
-								});
-
-								this._onDidEditFile.fire({
-									messageId,
-									filename: editResult.filename,
-									previousContent: editResult.originalContent,
-									explanation: args.explanation
-								});
-
-								const editMsg = `\n\n✓ **Direct fix applied to \`${editResult.filename}\`**: ${args.explanation}\n`;
-								this.streamChunk(messageId, editMsg);
-								response += editMsg;
-							} else {
-								this._onDidUpdateToolStatus.fire({
-									messageId,
-									toolName: 'arduino_edit_sketch',
-									status: 'error',
-									result: editResult.error
-								});
-							}
-						} catch (e: any) {
-							console.error('[CopilotCliAgentBridge] Failed to execute tool call:', e);
-						}
-					}
+			const trimmed = text.trim();
+			const slash = trimmed.match(/^\/(\w+)\s*([\s\S]*)$/);
+			const command = slash ? this._slashCommands.get(slash[1].toLowerCase()) : undefined;
+			if (slash && !command) {
+				this._stream(messageId, `Unknown command \`/${slash[1]}\`. Type \`/help\` for the list.`);
+			} else if (command?.run) {
+				const output = await command.run(slash![2].trim(), messageId);
+				this._stream(messageId, output);
+				if (slash![1].toLowerCase() !== 'clear' && slash![1].toLowerCase() !== 'help') {
+					// Record so the model knows what happened, without a model call.
+					this._history.push({ role: 'user', content: trimmed }, { role: 'assistant', content: truncateMiddle(output, 1500) });
 				}
+			} else {
+				const prompt = command?.prompt ? command.prompt(slash![2].trim()) : trimmed;
+				await this._runAgent(prompt, messageId, cts);
 			}
-
-			// Automatically re-verify with compiler!
-			if (editApplied) {
-				this.streamChunk(messageId, '\n🔄 **Re-verifying fix with `arduino-cli compile`...**\n\n');
-				const recompile = await this._toolsRegistry.compileTool.execute({});
-				if (recompile.success) {
-					const successMsg = `🎉 **Fix Verified! Sketch now compiles successfully.**\n` +
-						(recompile.flashUsage ? `- **Flash**: ${recompile.flashUsage}\n` : '') +
-						(recompile.ramUsage ? `- **RAM**: ${recompile.ramUsage}\n` : '');
-					this.streamChunk(messageId, successMsg);
-					response += '\n' + successMsg;
-				} else {
-					const failMsg = `⚠️ **Compiler still reported issues after edit**:\n\`\`\`\n` +
-						(recompile.errors ? recompile.errors.join('\n') : recompile.rawOutput) +
-						`\n\`\`\``;
-					this.streamChunk(messageId, failMsg);
-					response += '\n' + failMsg;
-				}
+		} catch (err) {
+			if (!isCancellationError(err)) {
+				this._stream(messageId, `\n\n⚠️ ${describeError(err)}`);
 			}
-
-			this.recordAssistantMessage(messageId, response);
-			return response;
-		} catch (err: any) {
-			console.error('[CopilotCliAgentBridge] Error in automatic error fix:', err);
-			const fallbackMsg = `\n\n⚠️ Could not automatically apply fix via Copilot: ${err.message || err}`;
-			this.streamChunk(messageId, fallbackMsg);
-			response += fallbackMsg;
-			this.recordAssistantMessage(messageId, response);
-			return response;
-		}
-	}
-
-	private async handleUploadCommand(messageId: string): Promise<string> {
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_upload', status: 'running' });
-		this.streamChunk(messageId, '⚡ Uploading sketch to connected microcontroller...\n\n');
-
-		const result = await this._toolsRegistry.uploadTool.execute({});
-		this._onDidUpdateToolStatus.fire({
-			messageId,
-			toolName: 'arduino_upload',
-			status: result.success ? 'done' : 'error',
-			result: result.summary
-		});
-
-		let response = '';
-		if (result.success) {
-			response = `🚀 **Upload Successful!**\n\n${result.summary}\nThe sketch is now running on your board.`;
-		} else {
-			response = `⚠️ **Upload Failed**\n\n${result.summary}\n\n`;
-			if (result.troubleshootingTips && result.troubleshootingTips.length > 0) {
-				response += `**Troubleshooting Tips**:\n` + result.troubleshootingTips.map(t => `- ${t}`).join('\n') + `\n`;
+		} finally {
+			if (cts.token.isCancellationRequested) {
+				this._stream(messageId, '\n\n_Stopped._');
 			}
+			cts.dispose();
+			this._cts = undefined;
+			this._onDidFinishTurn.fire({ messageId });
 		}
-
-		this.streamChunk(messageId, response);
-		this.recordAssistantMessage(messageId, response);
-		return response;
 	}
 
-	private async handlePinoutCommand(prompt: string, messageId: string): Promise<string> {
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_pinout_checker', status: 'running' });
+	private async _runAgent(prompt: string, messageId: string, cts: CancellationTokenSource): Promise<void> {
+		const token = cts.token;
 
-		// Check if a specific pin is queried (e.g. "Can I use pin 4 for PWM?")
-		const pinMatch = prompt.match(/pin\s*([0-9]+|A[0-9]+)/i);
-		const pin = pinMatch ? pinMatch[1] : undefined;
-		let cap: 'pwm' | 'analog' | 'interrupt' | 'i2c' | 'spi' | undefined;
-
-		if (/pwm/i.test(prompt)) cap = 'pwm';
-		else if (/analog/i.test(prompt)) cap = 'analog';
-		else if (/interrupt/i.test(prompt)) cap = 'interrupt';
-		else if (/i2c/i.test(prompt)) cap = 'i2c';
-		else if (/spi/i.test(prompt)) cap = 'spi';
-
-		const res = await this._toolsRegistry.pinoutTool.execute({ checkPin: pin, capability: cap });
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_pinout_checker', status: 'done' });
-
-		const response = `### 📌 Hardware Pinout & Specs\n\n${res.summary}`;
-		this.streamChunk(messageId, response);
-		this.recordAssistantMessage(messageId, response);
-		return response;
-	}
-
-	private async handleCircuitCommand(prompt: string, messageId: string): Promise<string> {
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_circuit_diagram', status: 'running' });
-
-		const res = await this._toolsRegistry.circuitDiagramTool.execute({ componentName: prompt });
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_circuit_diagram', status: 'done' });
-
-		let response = `### 🔌 Wiring & Circuit Guide: ${res.component}\n\n`;
-		response += `| Component Pin | Connect To | Notes |\n| :--- | :--- | :--- |\n`;
-		for (const w of res.wiringTable) {
-			response += `| **${w.componentPin}** | \`${w.targetPin}\` | ${w.description} |\n`;
+		const trimmedHistory = trimHistory(this._history);
+		if (trimmedHistory.length !== this._history.length || trimmedHistory.some((m, i) => m !== this._history[i])) {
+			// Older file contents may have been dropped from the transcript: re-send files next time.
+			this._sentFileHashes.clear();
 		}
+		this._history = trimmedHistory;
 
-		if (res.asciiDiagram) {
-			response += `\n**Schematic Diagram**:\n\`\`\`\n${res.asciiDiagram}\n\`\`\`\n`;
-		}
+		const context = await this._buildTurnContext();
+		this._history.push({ role: 'user', content: `${context}\n\n${prompt}` });
 
-		if (res.safetyNotes.length > 0) {
-			response += `\n**Safety & Electrical Notes**:\n` + res.safetyNotes.map(n => `- ⚠️ ${n}`).join('\n') + `\n`;
-		}
+		const skills = (await this.skillsService.getSkills()).filter(s => s.enabled);
+		const system: ChatMessageParam = { role: 'system', content: buildSystemPrompt(skills) };
+		const toolDefinitions = [...this._tools.values()].map(t => t.definition);
+		const model = this.copilotApiService.getSelectedModel();
 
-		this.streamChunk(messageId, response);
-		this.recordAssistantMessage(messageId, response);
-		return response;
-	}
-
-	private async handleSetBoardCommand(prompt: string, messageId: string): Promise<string> {
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_set_board', status: 'running' });
-
-		// Extract target board query
-		const match = prompt.match(/(?:set|switch|change|use)?\s*(?:target\s*)?board(?:\s*to|\s*:)?\s*(.+)/i) ||
-			prompt.match(/board:\s*(.+)/i);
-		const query = match ? match[1].trim() : prompt.trim();
-
-		let resolvedFqbn = this.boardContextService.resolveFqbn(query);
-
-		if (!resolvedFqbn) {
-			try {
-				const installed = await this.arduinoCliService.listAllInstalledBoards();
-				const lowerQ = query.toLowerCase();
-				const found = installed.find(b =>
-					b.fqbn.toLowerCase() === lowerQ ||
-					b.name.toLowerCase() === lowerQ ||
-					b.name.toLowerCase().includes(lowerQ)
-				);
-				if (found) {
-					resolvedFqbn = found.fqbn;
-				}
-			} catch {}
-		}
-
-		if (resolvedFqbn) {
-			this.boardContextService.setActiveBoard(resolvedFqbn);
-			const board = this.boardContextService.getActiveBoard();
-			this._onDidUpdateToolStatus.fire({
-				messageId,
-				toolName: 'arduino_set_board',
-				status: 'done',
-				result: `Board set to ${board.name}`
-			});
-
-			const response = `✅ **Target Board Updated to ${board.name}**\n\n` +
-				`- **FQBN**: \`${board.fqbn}\`\n` +
-				`- **Architecture**: ${board.architecture} (${board.clockSpeedMhz} MHz)\n` +
-				`- **Operating Voltage**: ${board.voltage}V\n` +
-				`- **Available Memory**: Flash: ${(board.flashBytes / 1024).toFixed(1)} KB, SRAM: ${(board.sramBytes / 1024).toFixed(1)} KB\n` +
-				`- **PWM Pins**: ${board.pwmPins.join(', ')}\n` +
-				`- **Analog Input Pins**: ${board.analogInputPins.join(', ')}\n` +
-				(board.notes && board.notes.length > 0 ? `\n**Hardware Notes**:\n${board.notes.map(n => `- ${n}`).join('\n')}\n` : '') +
-				`\nCopilot context and compilation have been synchronized with your hardware.`;
-
-			this.streamChunk(messageId, response);
-			this.recordAssistantMessage(messageId, response);
-			return response;
-		}
-
-		this._onDidUpdateToolStatus.fire({
-			messageId,
-			toolName: 'arduino_set_board',
-			status: 'error',
-			result: `Unknown board "${query}"`
-		});
-
-		const response = `⚠️ Could not find a matching board for "${query}".\n\n` +
-			`You can specify an FQBN directly (e.g. \`arduino:avr:uno\`, \`esp32:esp32:esp32\`, \`arduino:renesas_uno:unor4wifi\`, \`rp2040:rp2040:rp2040\`) or click the board chip in the header to select from detected or installed boards.`;
-
-		this.streamChunk(messageId, response);
-		this.recordAssistantMessage(messageId, response);
-		return response;
-	}
-
-	private async handleListSkillsCommand(messageId: string): Promise<string> {
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_skills', status: 'running' });
-
-		const skills = await this.skillsService.getSkills();
-		this._onDidUpdateToolStatus.fire({ messageId, toolName: 'arduino_skills', status: 'done', result: `${skills.filter(s => s.enabled).length} active` });
-
-		let response = `### 🧠 Arduino Agent Skills\n\n` +
-			`Copilot has the following embedded development skills configured:\n\n` +
-			`| Skill | Type | Status | Description |\n` +
-			`| :--- | :--- | :--- | :--- |\n`;
-
-		for (const s of skills) {
-			const type = s.isBuiltIn ? 'Built-in' : 'User';
-			const status = s.enabled ? '✅ Enabled' : '⚪ Disabled';
-			response += `| **${s.name}** | ${type} | ${status} | ${s.description} |\n`;
-		}
-
-		response += `\n*Tip: Click the **🧠 Skills** button in the chat header to toggle skills or create your own custom skill template in \`.skills/\`.*`;
-
-		this.streamChunk(messageId, response);
-		this.recordAssistantMessage(messageId, response);
-		return response;
-	}
-
-	private async handleGeneralConversation(prompt: string, messageId: string): Promise<string> {
-		try {
-			const systemPrompt = await this.buildSystemPrompt();
-			const messages: ChatMessageParam[] = [
-				{ role: 'system', content: systemPrompt }
-			];
-
-			// Include recent history for multi-turn conversational context (up to last 10 messages)
-			for (const msg of this._conversationHistory.slice(-10)) {
-				if (msg.sender === 'user' || msg.sender === 'assistant') {
-					messages.push({
-						role: msg.sender,
-						content: msg.text
-					});
-				}
+		for (let step = 0; step < MAX_AGENT_STEPS; step++) {
+			if (token.isCancellationRequested) {
+				return;
 			}
-
-			// Add the current user prompt
-			messages.push({ role: 'user', content: prompt });
-
-			let fullResponse = '';
-			const activeModel = this.copilotApiService.getSelectedModel();
-			const compRes = await this.copilotApiService.streamChatWithTools(
-				messages,
-				(chunk) => {
-					fullResponse += chunk;
-					this.streamChunk(messageId, chunk);
+			let streamedText = false;
+			const response = await this.copilotApiService.streamChatWithTools(
+				[system, ...this._history],
+				chunk => {
+					streamedText = true;
+					this._stream(messageId, chunk);
 				},
-				[EDIT_SKETCH_FILE_TOOL, SET_ACTIVE_BOARD_TOOL],
-				activeModel
+				toolDefinitions,
+				model,
+				token
 			);
 
-			if (compRes.toolCalls && compRes.toolCalls.length > 0) {
-				for (const tc of compRes.toolCalls) {
-					if (tc.function.name === 'edit_sketch_file') {
-						try {
-							const args = JSON.parse(tc.function.arguments);
-							this._onDidUpdateToolStatus.fire({
-								messageId,
-								toolName: 'arduino_edit_sketch',
-								status: 'running',
-								result: `Editing ${args.filename}...`
-							});
+			const toolCalls: ToolCallResult[] = (response.toolCalls ?? []).map((call, i) => ({
+				...call,
+				id: call.id || `call_${Date.now()}_${i}`,
+			}));
+			this._history.push({ role: 'assistant', content: response.content || null, tool_calls: toolCalls.length > 0 ? toolCalls : undefined });
 
-							const editResult = await this.sketchService.applyFileEdit(args.filename, args.updatedContent);
-							if (editResult.success) {
-								this._onDidUpdateToolStatus.fire({
-									messageId,
-									toolName: 'arduino_edit_sketch',
-									status: 'done',
-									result: `Applied: ${args.explanation}`
-								});
-
-								this._onDidEditFile.fire({
-									messageId,
-									filename: editResult.filename,
-									previousContent: editResult.originalContent,
-									explanation: args.explanation
-								});
-
-								const editNotice = `\n\n✓ **Applied changes to \`${editResult.filename}\`**: ${args.explanation}\n`;
-								if (!fullResponse.includes(args.explanation)) {
-									fullResponse += editNotice;
-									this.streamChunk(messageId, editNotice);
-								}
-							} else {
-								this._onDidUpdateToolStatus.fire({
-									messageId,
-									toolName: 'arduino_edit_sketch',
-									status: 'error',
-									result: editResult.error
-								});
-							}
-						} catch (e) {
-							console.error('[CopilotCliAgentBridge] Failed to process tool call in general conversation:', e);
-						}
-					} else if (tc.function.name === 'set_active_board') {
-						try {
-							const args = JSON.parse(tc.function.arguments);
-							const target = args.board;
-							const resolved = this.boardContextService.resolveFqbn(target) || target;
-							this.boardContextService.setActiveBoard(resolved);
-							const board = this.boardContextService.getActiveBoard();
-							this._onDidUpdateToolStatus.fire({
-								messageId,
-								toolName: 'arduino_set_board',
-								status: 'done',
-								result: `Board set to ${board.name}`
-							});
-
-							const setNotice = `\n\n✓ **Switched active target board to ${board.name}** (\`${board.fqbn}\`)\n`;
-							fullResponse += setNotice;
-							this.streamChunk(messageId, setNotice);
-						} catch (e) {
-							console.error('[CopilotCliAgentBridge] Failed to execute set_active_board tool:', e);
-						}
-					}
-				}
+			if (toolCalls.length === 0) {
+				return;
+			}
+			if (streamedText) {
+				this._stream(messageId, '\n\n');
 			}
 
-			this.recordAssistantMessage(messageId, fullResponse);
-			return fullResponse;
-		} catch (error: any) {
-			console.error('[CopilotCliAgentBridge] Error in general conversation:', error);
-			let response = `⚠️ **Could not connect to GitHub Copilot**: ${error?.message || error}\n\n`;
-			response += `Please verify that you are signed in to GitHub (click the account button in the header) and that your account has an active GitHub Copilot subscription.\n\n`;
-			response += `In the meantime, you can use quick action buttons below (like **⚡ Verify & Compile** or **📌 Check Pinout**) which run locally on your system without requiring cloud API access.`;
+			const pending = [...toolCalls];
+			try {
+				while (pending.length > 0 && !token.isCancellationRequested) {
+					const call = pending.shift()!;
+					const result = await this._invokeTool(call, messageId, cts);
+					this._history.push({ role: 'tool', tool_call_id: call.id, content: truncateMiddle(result, MAX_TOOL_RESULT_CHARS) });
+				}
+			} finally {
+				// Every tool call needs a result, or the next request is rejected.
+				for (const call of pending) {
+					this._history.push({ role: 'tool', tool_call_id: call.id, content: 'Cancelled by user.' });
+				}
+			}
+		}
+		this._stream(messageId, `\n\n_Stopped after ${MAX_AGENT_STEPS} steps. Say "continue" to keep going._`);
+	}
 
-			this.streamChunk(messageId, response);
-			this.recordAssistantMessage(messageId, response);
-			return response;
+	private async _invokeTool(call: ToolCallResult, messageId: string, cts: CancellationTokenSource): Promise<string> {
+		const tool = this._tools.get(call.function.name);
+		if (!tool) {
+			return `Unknown tool "${call.function.name}".`;
+		}
+		let args: ToolArgs;
+		try {
+			const parsed: unknown = call.function.arguments.trim() ? JSON.parse(call.function.arguments) : {};
+			args = parsed && typeof parsed === 'object' ? parsed as ToolArgs : {};
+		} catch {
+			return 'Invalid JSON arguments. Retry with valid JSON.';
+		}
+
+		const label = tool.label(args);
+		const base = { messageId, callId: call.id, toolName: call.function.name, label };
+		this._onDidUpdateToolStatus.fire({ ...base, status: 'running' });
+
+		const confirmation = tool.confirmation?.(args);
+		if (confirmation && !this._sessionAllowed.has(confirmation.key)) {
+			const decision = await this._requestConfirmation(messageId, confirmation.message);
+			if (decision === 'allowSession') {
+				this._sessionAllowed.add(confirmation.key);
+			}
+			if (decision === 'skip' || cts.token.isCancellationRequested) {
+				this._onDidUpdateToolStatus.fire({ ...base, status: 'skipped', result: 'Skipped' });
+				return 'The user declined this action. Do not retry it unless asked; continue or explain.';
+			}
+		}
+
+		try {
+			const result = await tool.invoke(args, {
+				token: cts.token,
+				onFileEdited: edit => this._onDidEditFile.fire({ messageId, ...edit }),
+			});
+			this._onDidUpdateToolStatus.fire({ ...base, status: 'done', result });
+			return result;
+		} catch (err) {
+			const message = describeError(err);
+			this._onDidUpdateToolStatus.fire({ ...base, status: 'error', result: message });
+			return `Error: ${message}`;
 		}
 	}
 
-	private streamChunk(messageId: string, chunk: string): void {
+	private _requestConfirmation(messageId: string, message: string): Promise<ConfirmationDecision> {
+		const confirmationId = `confirm_${++this._confirmationCounter}`;
+		return new Promise(resolve => {
+			this._pendingConfirmations.set(confirmationId, resolve);
+			this._onDidRequestConfirmation.fire({ messageId, confirmationId, message });
+		});
+	}
+
+	private async _buildTurnContext(): Promise<string> {
+		const board = this.boardContextService.getActiveBoard();
+		const serial = this.serialSessionService.state;
+		const tabs = await this.sketchService.getSketchTabs();
+		const editor = vscode.window.activeTextEditor;
+		const activeFile = editor ? path.basename(editor.document.uri.fsPath) : undefined;
+		// Prefer unsaved editor text over disk content.
+		const files = tabs.map(t => {
+			const open = vscode.workspace.textDocuments.find(d => d.uri.fsPath === t.uri.fsPath);
+			return { name: t.name, content: open ? open.getText() : t.content };
+		});
+		const { text, inlined } = buildTurnContext({
+			boardLine: `${board.name} (${board.fqbn}) ${board.architecture} ${board.voltage}V, flash ${Math.round(board.flashBytes / 1024)}KB, SRAM ${Math.round(board.sramBytes / 1024)}KB`,
+			port: this.boardContextService.getActivePort(),
+			serialLine: serial.connected ? `open @${serial.baudRate} (lastSeq=${this.serialSessionService.buffer.lastSeq})` : 'closed',
+			sketchFolder: this.sketchService.getActiveSketchFolder(),
+			activeFile,
+			files,
+		}, this._sentFileHashes);
+		for (const [name, hash] of inlined) {
+			this._sentFileHashes.set(name, hash);
+		}
+		return text;
+	}
+
+	private _stream(messageId: string, chunk: string): void {
 		this._onDidReceiveChunk.fire({ messageId, chunk });
 	}
 
-	private recordAssistantMessage(messageId: string, text: string): void {
-		this._conversationHistory.push({
-			id: messageId,
-			sender: 'assistant',
-			text,
-			timestamp: Date.now()
-		});
+	/**
+	 * Run a tool directly for a slash command, showing it in the chat like an agent tool call.
+	 */
+	private async _runToolDirect(name: string, args: ToolArgs, messageId: string): Promise<string> {
+		const tool = this._tools.get(name)!;
+		const base = { messageId, callId: `direct_${Date.now()}`, toolName: name, label: tool.label(args) };
+		this._onDidUpdateToolStatus.fire({ ...base, status: 'running' });
+		try {
+			const result = await tool.invoke(args, {
+				token: this._cts!.token,
+				onFileEdited: edit => this._onDidEditFile.fire({ messageId, ...edit }),
+			});
+			this._onDidUpdateToolStatus.fire({ ...base, status: 'done', result });
+			return result;
+		} catch (err) {
+			const message = describeError(err);
+			this._onDidUpdateToolStatus.fire({ ...base, status: 'error', result: message });
+			return `⚠️ ${message}`;
+		}
 	}
+
+	private _createSlashCommands(): Map<string, SlashCommand> {
+		const circuitTool = new ArduinoCircuitDiagramTool(this.boardContextService);
+		const commands = new Map<string, SlashCommand>();
+
+		commands.set('compile', {
+			description: 'Compile the sketch for the active board',
+			run: async (_arg, id) => codeBlock(await this._runToolDirect('compile', {}, id)),
+		});
+		commands.set('upload', {
+			description: 'Compile and upload to the board',
+			run: async (_arg, id) => codeBlock(await this._runToolDirect('upload', {}, id)),
+		});
+		commands.set('fix', {
+			description: 'Compile and fix errors until it builds',
+			prompt: arg => `Compile the sketch and fix every error with minimal edits, recompiling until it builds.${arg ? ` Note: ${arg}` : ''}`,
+		});
+		commands.set('test', {
+			description: 'Test the sketch on the board over serial',
+			prompt: arg => `Test this on the real board: ${arg || 'verify the sketch behaves as intended'}. Load the serial-test-harness skill, add a minimal serial command harness if needed, upload, then use serial_exchange to run the checks and report pass/fail per check with measured values.`,
+		});
+		commands.set('calibrate', {
+			description: 'Calibrate a sensor/actuator over serial',
+			prompt: arg => `Calibrate ${arg || 'the sensor in this sketch'} on the real board. Load the serial-test-harness skill first. Use serial_capture_stats for measurements, ask me to set up each reference condition, compute the calibration constants, write them into the sketch, re-upload and verify. Report before/after error.`,
+		});
+		commands.set('serial', {
+			description: 'Open serial (/serial 9600) or close it (/serial off)',
+			run: async (arg, id) => {
+				if (/^(off|close|stop)$/i.test(arg)) {
+					return this._runToolDirect('serial_disconnect', {}, id);
+				}
+				const baud = parseInt(arg, 10);
+				return this._runToolDirect('serial_connect', Number.isFinite(baud) ? { baudRate: baud } : {}, id);
+			},
+		});
+		commands.set('pinout', {
+			description: 'Show board pinout, or check a pin: /pinout 9 pwm',
+			run: async (arg, id) => {
+				const [pin, capability] = arg.split(/\s+/).filter(Boolean);
+				return codeBlock(await this._runToolDirect('board_info', pin ? { pin, capability: capability?.toLowerCase() ?? 'pwm' } : {}, id));
+			},
+		});
+		commands.set('board', {
+			description: 'Set the target board: /board esp32',
+			run: async (arg, id) => arg ? this._runToolDirect('set_board', { board: arg }, id) : `Active board: ${this.boardContextService.getActiveBoard().name}. Usage: \`/board <name or FQBN>\``,
+		});
+		commands.set('wire', {
+			description: 'Wiring guide for a component: /wire DHT22',
+			run: async arg => {
+				const res = await circuitTool.execute({ componentName: arg || 'LED' });
+				let out = `### Wiring: ${res.component}\n\n| Component pin | Connect to | Notes |\n| :--- | :--- | :--- |\n`;
+				out += res.wiringTable.map(w => `| **${w.componentPin}** | \`${w.targetPin}\` | ${w.description} |`).join('\n');
+				if (res.asciiDiagram) {
+					out += `\n\n\`\`\`\n${res.asciiDiagram}\n\`\`\``;
+				}
+				if (res.safetyNotes.length > 0) {
+					out += `\n\n${res.safetyNotes.map(n => `- ⚠️ ${n}`).join('\n')}`;
+				}
+				return out;
+			},
+		});
+		commands.set('skills', {
+			description: 'List agent skills',
+			run: async () => {
+				const skills = await this.skillsService.getSkills();
+				return skills.map(s => `- ${s.enabled ? '✅' : '⚪'} **${s.name}** (\`${s.id}\`) — ${s.description}`).join('\n');
+			},
+		});
+		commands.set('clear', {
+			description: 'Start a new conversation',
+			run: async () => {
+				this.clearHistory();
+				return 'Conversation cleared.';
+			},
+		});
+		commands.set('help', {
+			description: 'List commands',
+			run: async () => [...commands].map(([name, c]) => `- \`/${name}\` — ${c.description}`).join('\n'),
+		});
+		return commands;
+	}
+}
+
+function codeBlock(text: string): string {
+	return text.includes('\n') ? `\`\`\`\n${text}\n\`\`\`` : text;
+}
+
+function describeError(err: unknown): string {
+	const message = err instanceof Error ? err.message : String(err);
+	if (/Not authenticated|HTTP 401|HTTP 403/.test(message)) {
+		return `${message}\n\nSign in with the account button in the header, and check that your GitHub account has Copilot access.`;
+	}
+	return message;
 }

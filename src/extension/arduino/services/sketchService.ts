@@ -40,6 +40,12 @@ export interface ISketchService {
 	analyzeSketch(code: string, architecture?: string): SketchAnalysisIssue[];
 	applyFileEdit(filename: string, newContent: string): Promise<FileEditResult>;
 	revertFileEdit(filename: string, previousContent?: string): Promise<boolean>;
+	/** Resolve a file that exists in the active sketch folder (no fallbacks to other files). */
+	findSketchFile(filename: string): Promise<vscode.Uri | undefined>;
+	/** Read a sketch file's current text (unsaved editor content wins over disk). */
+	readSketchFile(filename: string): Promise<{ readonly uri: vscode.Uri; readonly content: string } | undefined>;
+	/** Create a new file in the active sketch folder. */
+	createSketchFile(filename: string, content: string): Promise<FileEditResult>;
 }
 
 export const ISketchService = createServiceIdentifier<ISketchService>('ISketchService');
@@ -265,9 +271,52 @@ export class SketchService extends Disposable implements ISketchService {
 		return undefined;
 	}
 
+	public async findSketchFile(filename: string): Promise<vscode.Uri | undefined> {
+		const cleanName = path.basename(filename.trim());
+		const folder = this.getActiveSketchFolder();
+		if (!folder || !cleanName) {
+			return undefined;
+		}
+		const candidate = path.join(folder, cleanName);
+		if (fs.existsSync(candidate)) {
+			return vscode.Uri.file(candidate);
+		}
+		const entries = await fs.promises.readdir(folder);
+		const match = entries.find(e => e.toLowerCase() === cleanName.toLowerCase());
+		return match ? vscode.Uri.file(path.join(folder, match)) : undefined;
+	}
+
+	public async readSketchFile(filename: string): Promise<{ readonly uri: vscode.Uri; readonly content: string } | undefined> {
+		const uri = await this.findSketchFile(filename);
+		if (!uri) {
+			return undefined;
+		}
+		const open = vscode.workspace.textDocuments.find(d => d.uri.fsPath === uri.fsPath);
+		const content = open ? open.getText() : await fs.promises.readFile(uri.fsPath, 'utf8');
+		return { uri, content };
+	}
+
+	public async createSketchFile(filename: string, content: string): Promise<FileEditResult> {
+		const cleanName = path.basename(filename.trim());
+		const folder = this.getActiveSketchFolder();
+		if (!folder || !/\.(ino|h|hpp|c|cpp)$/i.test(cleanName)) {
+			return { success: false, originalContent: '', filename: cleanName, error: 'Only .ino/.h/.hpp/.c/.cpp files can be created in the sketch folder.' };
+		}
+		const target = path.join(folder, cleanName);
+		if (fs.existsSync(target)) {
+			return this.applyFileEdit(cleanName, content);
+		}
+		await fs.promises.writeFile(target, content, 'utf8');
+		const uri = vscode.Uri.file(target);
+		try {
+			await vscode.window.showTextDocument(uri, { preview: false, preserveFocus: true });
+		} catch { }
+		return { success: true, originalContent: '', filename: cleanName, uri };
+	}
+
 	public async applyFileEdit(filename: string, newContent: string): Promise<FileEditResult> {
 		try {
-			const targetUri = await this.resolveSketchFileUri(filename);
+			const targetUri = (await this.findSketchFile(filename)) ?? await this.resolveSketchFileUri(filename);
 			if (!targetUri) {
 				return {
 					success: false,
@@ -329,7 +378,7 @@ export class SketchService extends Disposable implements ISketchService {
 
 	public async revertFileEdit(filename: string, previousContent?: string): Promise<boolean> {
 		try {
-			const targetUri = await this.resolveSketchFileUri(filename);
+			const targetUri = (await this.findSketchFile(filename)) ?? await this.resolveSketchFileUri(filename);
 			if (!targetUri) return false;
 
 			let contentToRestore = previousContent;

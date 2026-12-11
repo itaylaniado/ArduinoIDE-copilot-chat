@@ -3,14 +3,15 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { IExtensionContribution } from '../common/contributions';
 import { Disposable } from '../../util/vs/base/common/lifecycle';
 import { IInstantiationService } from '../../util/vs/platform/instantiation/common/instantiation';
-import { IArduinoCliService, ArduinoCliService } from './services/arduinoCliService';
-import { IBoardContextService, BoardContextService } from './services/boardContextService';
-import { ISketchService, SketchService } from './services/sketchService';
-import { ISerialTelemetryService, SerialTelemetryService } from './services/serialTelemetryService';
+import { IArduinoCliService } from './services/arduinoCliService';
+import { IBoardContextService } from './services/boardContextService';
+import { ISketchService } from './services/sketchService';
+import { ISerialSessionService } from './services/serialSessionService';
 import { ArduinoChatViewProvider } from './webview/arduinoChatViewProvider';
 import { IVSCodeExtensionContext } from '../../platform/extContext/common/extensionContext';
 import { GitHubDeviceFlowAuth } from './auth/githubDeviceFlowAuth';
@@ -23,7 +24,7 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 		@IArduinoCliService private readonly arduinoCliService: IArduinoCliService,
 		@IBoardContextService private readonly boardContextService: IBoardContextService,
 		@ISketchService private readonly sketchService: ISketchService,
-		@ISerialTelemetryService private readonly serialTelemetryService: ISerialTelemetryService,
+		@ISerialSessionService private readonly serialSessionService: ISerialSessionService,
 		@IVSCodeExtensionContext private readonly extensionContext: IVSCodeExtensionContext
 	) {
 		super();
@@ -99,7 +100,7 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 					title: `Uploading to ${activeBoard.name} on ${port}...`,
 					cancellable: false
 				}, async () => {
-					const res = await this.arduinoCliService.upload(activeSketch, activeBoard.fqbn, port);
+					const res = await this.serialSessionService.runWithPortReleased(() => this.arduinoCliService.upload(activeSketch, activeBoard.fqbn, port));
 					if (res.success) {
 						vscode.window.showInformationMessage('Upload SUCCESS!');
 					} else {
