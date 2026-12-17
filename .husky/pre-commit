@@ -1,3 +1,9 @@
 set -e
 
+# The ESLint config loads TypeScript (.eslintplugin/index.ts). Node 22.18+ strips types by default;
+# on older Node 22 releases it must be enabled, or ESLint crashes while loading its config.
+if ! node -e 'process.exit(process.features.typescript ? 0 : 1)' 2>/dev/null; then
+	export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-strip-types"
+fi
+
 npx lint-staged

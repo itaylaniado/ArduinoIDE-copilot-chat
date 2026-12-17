@@ -124,7 +124,7 @@ Turning TXP mode off brings back the general Arduino Copilot behaviour.
 
 ### Prerequisites
 - [Arduino IDE 2.x](https://www.arduino.cc/en/software) (version 2.2.0 or newer)
-- Node.js (v20+ or v22+)
+- Node.js 22.14 or newer (the repo's `engines` field; `.nvmrc` pins 22.21.1). On Node older than 22.18, ESLint needs `NODE_OPTIONS=--experimental-strip-types` because its config is TypeScript; the pre-commit hook sets this for you.
 - An active [GitHub Copilot](https://github.com/features/copilot) subscription (Individual, Business, or Enterprise)
 
 ### Installation
@@ -161,10 +161,22 @@ Install the resulting `.vsix` into Arduino IDE via `Cmd+Shift+P` $\rightarrow$ *
 
 ## Running Tests
 
+Run the Arduino unit tests (vitest):
+```bash
+npx vitest run src/extension/arduino/test
+```
+
 Run the standalone pure test suite:
 ```bash
-node src/extension/arduino/test/verifyPure.mjs
+node src/extension/arduino/test/vscode-node/verifyPure.mjs
 ```
+
+Lint the Arduino sources the way the pre-commit hook does:
+```bash
+NODE_OPTIONS=--experimental-strip-types npx eslint --max-warnings=0 src/extension/arduino
+```
+
+Code under `src/extension/arduino/` follows the repo's layering rule: each feature folder keeps its files in a `common/` (no `vscode` or Node imports, e.g. `txp/common/txpParsing.ts`) or `vscode-node/` subfolder. The webview's `main.js` and `main.css` live in `webview/common/`; the build generates `webview/vscode-node/webviewAssets.ts` from them and copies them to `dist/`.
 
 The test suite covers:
 - Arduino pinout and voltage logic level verification

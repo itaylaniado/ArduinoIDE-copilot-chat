@@ -6,13 +6,13 @@
 import * as os from 'os';
 import * as path from 'path';
 import { ExtensionContext, ExtensionMode, env, workspace } from 'vscode';
-import { IArduinoCliService, ArduinoCliService } from '../../arduino/services/arduinoCliService';
-import { IBoardContextService, BoardContextService } from '../../arduino/services/boardContextService';
-import { ISketchService, SketchService } from '../../arduino/services/sketchService';
-import { ISerialTelemetryService, SerialTelemetryService } from '../../arduino/services/serialTelemetryService';
-import { ISkillsService, SkillsService } from '../../arduino/services/skillsService';
-import { ICopilotApiService, CopilotApiService } from '../../arduino/services/copilotApiService';
-import { ITxpCourseService, TxpCourseService } from '../../arduino/txp/txpCourseService';
+import { IArduinoCliService, ArduinoCliService } from '../../arduino/services/vscode-node/arduinoCliService';
+import { IBoardContextService, BoardContextService } from '../../arduino/services/vscode-node/boardContextService';
+import { ISketchService, SketchService } from '../../arduino/services/vscode-node/sketchService';
+import { ISerialTelemetryService, SerialTelemetryService } from '../../arduino/services/vscode-node/serialTelemetryService';
+import { ISkillsService, SkillsService } from '../../arduino/services/vscode-node/skillsService';
+import { ICopilotApiService, CopilotApiService } from '../../arduino/services/vscode-node/copilotApiService';
+import { ITxpCourseService, TxpCourseService } from '../../arduino/txp/vscode-node/txpCourseService';
 import { IAuthenticationService } from '../../../platform/authentication/common/authentication';
 import { ICopilotTokenManager } from '../../../platform/authentication/common/copilotTokenManager';
 import { StaticGitHubAuthenticationService } from '../../../platform/authentication/common/staticGitHubAuthenticationService';
@@ -185,7 +185,7 @@ export function registerServices(builder: IInstantiationServiceBuilder, extensio
 	builder.define(IImageService, new SyncDescriptor(VSCodeImageServiceImpl));
 
 	builder.define(ITelemetryUserConfig, new SyncDescriptor(TelemetryUserConfigImpl, [undefined, undefined]));
-	const pkgJSON = (extensionContext as any).extension?.packageJSON ?? {};
+	const pkgJSON = extensionContext.extension?.packageJSON ?? {};
 	const internalAIKey = pkgJSON.internalAIKey ?? '';
 	const internalLargeEventAIKey = pkgJSON.internalLargeStorageAriaKey ?? '';
 	const ariaKey = pkgJSON.ariaKey ?? '';
@@ -297,7 +297,7 @@ export function registerServices(builder: IInstantiationServiceBuilder, extensio
 		settingCaptureContent: otelSettings.get<boolean>('captureContent'),
 		settingOutfile: otelSettings.get<string>('outfile') || undefined,
 		settingDbSpanExporter: otelSettings.get<boolean>('dbSpanExporter.enabled'),
-		extensionVersion: (extensionContext as any).extension?.packageJSON?.version ?? '0.0.0',
+		extensionVersion: extensionContext.extension?.packageJSON?.version ?? '0.0.0',
 		sessionId: env.sessionId,
 	});
 	if (otelConfig.enabled) {
@@ -329,7 +329,7 @@ function setupTelemetry(builder: IInstantiationServiceBuilder, extensionContext:
 
 	if (ExtensionMode.Production === extensionContext.extensionMode && !isScenarioAutomation) {
 		builder.define(ITelemetryService, new SyncDescriptor(TelemetryService, [
-			(extensionContext as any).extension?.packageJSON?.name ?? 'copilot-chat',
+			extensionContext.extension?.packageJSON?.name ?? 'copilot-chat',
 			internalAIKey,
 			internalLargeEventAIKey,
 			externalAIKey,

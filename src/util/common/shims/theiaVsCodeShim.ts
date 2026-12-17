@@ -1,6 +1,6 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) Microsoft Corporation and Arduino Copilot Chat contributors.
- *  Licensed under the MIT License.
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
 /**
@@ -40,7 +40,7 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 					g.performance.measure = () => ({});
 				}
 				if (typeof g.performance.clearMeasures !== 'function') {
-					g.performance.clearMeasures = () => {};
+					g.performance.clearMeasures = () => { };
 				}
 			}
 		}
@@ -188,7 +188,9 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 		}
 
 		function patchProperty(parent: any, prop: string, stubs: any): void {
-			if (!parent) return;
+			if (!parent) {
+				return;
+			}
 			const current = parent[prop];
 			if (!current) {
 				const target = Object.assign({}, stubs);
@@ -240,26 +242,26 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 
 		patchProperty(vscode, 'chat', {
 			createChatParticipant: (_id: string, _handler: any) => ({
-				onDidReceiveFeedback: () => ({ dispose: () => {} }),
-				onDidPerformAction: () => ({ dispose: () => {} }),
-				dispose: () => {},
+				onDidReceiveFeedback: () => ({ dispose: () => { } }),
+				onDidPerformAction: () => ({ dispose: () => { } }),
+				dispose: () => { },
 				iconPath: undefined,
 				supportIssueReporting: false
 			}),
-			registerChatSessionItemProvider: () => ({ dispose: () => {} }),
-			registerChatSessionContentProvider: () => ({ dispose: () => {} }),
-			registerChatSessionCustomizationProvider: () => ({ dispose: () => {} }),
-			registerChatParticipantDetectionProvider: () => ({ dispose: () => {} }),
-			registerCustomAgentProvider: () => ({ dispose: () => {} }),
-			registerInstructionsProvider: () => ({ dispose: () => {} }),
-			registerMappedEditsProvider2: () => ({ dispose: () => {} }),
-			registerChatDebugLogProvider: () => ({ dispose: () => {} }),
-			createChatSessionItemController: () => ({ dispose: () => {} }),
-			onDidChangeCustomAgents: () => ({ dispose: () => {} }),
-			onDidChangeInstructions: () => ({ dispose: () => {} }),
-			onDidChangeSkills: () => ({ dispose: () => {} }),
-			onDidChangeHooks: () => ({ dispose: () => {} }),
-			onDidChangePlugins: () => ({ dispose: () => {} }),
+			registerChatSessionItemProvider: () => ({ dispose: () => { } }),
+			registerChatSessionContentProvider: () => ({ dispose: () => { } }),
+			registerChatSessionCustomizationProvider: () => ({ dispose: () => { } }),
+			registerChatParticipantDetectionProvider: () => ({ dispose: () => { } }),
+			registerCustomAgentProvider: () => ({ dispose: () => { } }),
+			registerInstructionsProvider: () => ({ dispose: () => { } }),
+			registerMappedEditsProvider2: () => ({ dispose: () => { } }),
+			registerChatDebugLogProvider: () => ({ dispose: () => { } }),
+			createChatSessionItemController: () => ({ dispose: () => { } }),
+			onDidChangeCustomAgents: () => ({ dispose: () => { } }),
+			onDidChangeInstructions: () => ({ dispose: () => { } }),
+			onDidChangeSkills: () => ({ dispose: () => { } }),
+			onDidChangeHooks: () => ({ dispose: () => { } }),
+			onDidChangePlugins: () => ({ dispose: () => { } }),
 			customAgents: [],
 			instructions: [],
 			skills: [],
@@ -269,20 +271,20 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 
 		if (!vscode.ai) {
 			vscode.ai = {
-				registerRelatedInformationProvider: () => ({ dispose: () => {} }),
-				registerSettingsSearchProvider: () => ({ dispose: () => {} })
+				registerRelatedInformationProvider: () => ({ dispose: () => { } }),
+				registerSettingsSearchProvider: () => ({ dispose: () => { } })
 			};
 		}
 
 		const lmStubs: Record<string, any> = {
 			selectChatModels: async () => [],
-			registerLanguageModelChatProvider: () => ({ dispose: () => {} }),
-			registerTool: () => ({ dispose: () => {} }),
+			registerLanguageModelChatProvider: () => ({ dispose: () => { } }),
+			registerTool: () => ({ dispose: () => { } }),
 			invokeTool: async () => ({ content: [] }),
 			tools: [],
-			onDidChangeTools: () => ({ dispose: () => {} }),
+			onDidChangeTools: () => ({ dispose: () => { } }),
 			mcpServerDefinitions: [],
-			onDidChangeMcpServerDefinitions: () => ({ dispose: () => {} }),
+			onDidChangeMcpServerDefinitions: () => ({ dispose: () => { } }),
 			startMcpGateway: async () => undefined
 		};
 		const lmProxy = new Proxy(lmStubs, {
@@ -292,7 +294,7 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 						return target[p];
 					}
 					if (p.startsWith('register') || p.startsWith('onDidChange')) {
-						return () => ({ dispose: () => {} });
+						return () => ({ dispose: () => { } });
 					}
 				}
 				return target[p];
@@ -302,18 +304,18 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 		patchProperty(vscode, 'lm', lmProxy);
 
 		const powerStubs: Record<string, any> = {
-			onDidSuspend: () => ({ dispose: () => {} }),
-			onDidResume: () => ({ dispose: () => {} }),
-			onDidChangeOnBatteryPower: () => ({ dispose: () => {} }),
-			onDidChangeThermalState: () => ({ dispose: () => {} }),
-			onDidChangeSpeedLimit: () => ({ dispose: () => {} }),
-			onWillShutdown: () => ({ dispose: () => {} }),
-			onDidLockScreen: () => ({ dispose: () => {} }),
-			onDidUnlockScreen: () => ({ dispose: () => {} }),
+			onDidSuspend: () => ({ dispose: () => { } }),
+			onDidResume: () => ({ dispose: () => { } }),
+			onDidChangeOnBatteryPower: () => ({ dispose: () => { } }),
+			onDidChangeThermalState: () => ({ dispose: () => { } }),
+			onDidChangeSpeedLimit: () => ({ dispose: () => { } }),
+			onWillShutdown: () => ({ dispose: () => { } }),
+			onDidLockScreen: () => ({ dispose: () => { } }),
+			onDidUnlockScreen: () => ({ dispose: () => { } }),
 			isOnBatteryPower: async () => false,
 			getCurrentThermalState: async () => 'nominal',
 			getSystemIdleTime: async () => 0,
-			startPowerSaveBlocker: async () => ({ id: 1, dispose: () => {} })
+			startPowerSaveBlocker: async () => ({ id: 1, dispose: () => { } })
 		};
 		const powerProxy = new Proxy(powerStubs, {
 			get(target: any, p: string | symbol) {
@@ -322,7 +324,7 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 						return target[p];
 					}
 					if (p.startsWith('onDid') || p.startsWith('onWill')) {
-						return () => ({ dispose: () => {} });
+						return () => ({ dispose: () => { } });
 					}
 				}
 				return target[p];
@@ -331,11 +333,11 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 
 		patchProperty(vscode, 'env', {
 			createTelemetryLogger: (sender?: any, options?: any) => ({
-				onDidChangeEnableStates: () => ({ dispose: () => {} }),
+				onDidChangeEnableStates: () => ({ dispose: () => { } }),
 				isUsageEnabled: true,
 				isErrorsEnabled: true,
 				logUsage: (eventName: string, data?: any) => {
-					try { sender?.sendEventData?.(eventName, data); } catch {}
+					try { sender?.sendEventData?.(eventName, data); } catch { }
 				},
 				logError: (errorOrEventName: any, data?: any) => {
 					try {
@@ -344,15 +346,15 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 						} else {
 							sender?.sendErrorData?.(errorOrEventName, data);
 						}
-					} catch {}
+					} catch { }
 				},
-				dispose: () => {}
+				dispose: () => { }
 			}),
 			getDataChannel: (channelName: string) => ({
 				channelName,
-				onDidReceiveData: () => ({ dispose: () => {} }),
-				postMessage: () => {},
-				dispose: () => {}
+				onDidReceiveData: () => ({ dispose: () => { } }),
+				postMessage: () => { },
+				dispose: () => { }
 			}),
 			power: powerProxy
 		});
@@ -376,43 +378,46 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 
 		patchProperty(vscode, 'authentication', {
 			getSession: async () => undefined,
-			registerAuthenticationProvider: () => ({ dispose: () => {} }),
-			onDidChangeSessions: () => ({ dispose: () => {} })
+			registerAuthenticationProvider: () => ({ dispose: () => { } }),
+			onDidChangeSessions: () => ({ dispose: () => { } })
 		});
 
 		try {
-			const { GitHubDeviceFlowAuth } = require('../../../extension/arduino/auth/githubDeviceFlowAuth');
+			// Lazy require: this shim is only applied from the Node extension host (extension/vscode-node/extension.ts),
+			// so loading the vscode-node device-flow auth here is safe; a static import would break the common layer.
+			// eslint-disable-next-line import/no-restricted-paths
+			const { GitHubDeviceFlowAuth } = require('../../../extension/arduino/auth/vscode-node/githubDeviceFlowAuth');
 			GitHubDeviceFlowAuth.getInstance().installShim();
 		} catch (e) {
 			// Ignore if not resolvable during early bundling
 		}
 
 		patchProperty(vscode, 'debug', {
-			registerDebugAdapterTrackerFactory: () => ({ dispose: () => {} }),
-			onDidStartDebugSession: () => ({ dispose: () => {} }),
-			onDidTerminateDebugSession: () => ({ dispose: () => {} }),
+			registerDebugAdapterTrackerFactory: () => ({ dispose: () => { } }),
+			onDidStartDebugSession: () => ({ dispose: () => { } }),
+			onDidTerminateDebugSession: () => ({ dispose: () => { } }),
 			activeDebugSession: undefined
 		});
 
 		patchProperty(vscode, 'window', {
-			onDidExecuteTerminalCommand: () => ({ dispose: () => {} }),
-			onDidChangeTerminalState: () => ({ dispose: () => {} }),
-			onDidWriteTerminalData: () => ({ dispose: () => {} }),
-			onDidCloseTerminal: () => ({ dispose: () => {} }),
+			onDidExecuteTerminalCommand: () => ({ dispose: () => { } }),
+			onDidChangeTerminalState: () => ({ dispose: () => { } }),
+			onDidWriteTerminalData: () => ({ dispose: () => { } }),
+			onDidCloseTerminal: () => ({ dispose: () => { } }),
 			createChatStatusItem: (id: string) => ({
 				id,
 				title: '',
 				description: '',
 				detail: undefined,
-				show: () => {},
-				hide: () => {},
-				dispose: () => {}
+				show: () => { },
+				hide: () => { },
+				dispose: () => { }
 			}),
 			tabGroups: {
 				all: [],
 				activeTabGroup: undefined,
-				onDidChangeTabGroups: () => ({ dispose: () => {} }),
-				onDidChangeTabs: () => ({ dispose: () => {} }),
+				onDidChangeTabGroups: () => ({ dispose: () => { } }),
+				onDidChangeTabs: () => ({ dispose: () => { } }),
 				close: async () => true
 			}
 		});
@@ -420,15 +425,15 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 		patchProperty(vscode, 'workspace', {
 			isTrusted: true,
 			requestWorkspaceTrust: async () => true,
-			onDidGrantWorkspaceTrust: () => ({ dispose: () => {} }),
+			onDidGrantWorkspaceTrust: () => ({ dispose: () => { } }),
 			isAgentSessionsWorkspace: false,
-			registerAITextSearchProvider: () => ({ dispose: () => {} })
+			registerAITextSearchProvider: () => ({ dispose: () => { } })
 		});
 
 		patchProperty(vscode, 'extensions', {
 			getExtension: () => undefined,
 			all: [],
-			onDidChange: () => ({ dispose: () => {} })
+			onDidChange: () => ({ dispose: () => { } })
 		});
 
 		if (!vscode.ExtensionMode) {
@@ -602,17 +607,17 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 		}
 		if (!vscode.LanguageModelTextPart) {
 			vscode.LanguageModelTextPart = class {
-				constructor(public value: string) {}
+				constructor(public value: string) { }
 			} as any;
 		}
 		if (!vscode.LanguageModelToolCallPart) {
 			vscode.LanguageModelToolCallPart = class {
-				constructor(public callId: string, public name: string, public input: any) {}
+				constructor(public callId: string, public name: string, public input: any) { }
 			} as any;
 		}
 		if (!vscode.LanguageModelToolResultPart) {
 			vscode.LanguageModelToolResultPart = class {
-				constructor(public callId: string, public content: any[]) {}
+				constructor(public callId: string, public content: any[]) { }
 			} as any;
 		}
 
@@ -627,7 +632,7 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 					};
 				}
 				if (!vscode.languages.onDidChangeCompletionsUnificationState) {
-					vscode.languages.onDidChangeCompletionsUnificationState = () => ({ dispose: () => {} });
+					vscode.languages.onDidChangeCompletionsUnificationState = () => ({ dispose: () => { } });
 				}
 			} catch {
 				try {
@@ -642,11 +647,11 @@ export function applyTheiaVsCodeShim(vscodeObj?: any): void {
 						configurable: true
 					});
 					Object.defineProperty(vscode.languages, 'onDidChangeCompletionsUnificationState', {
-						value: () => ({ dispose: () => {} }),
+						value: () => ({ dispose: () => { } }),
 						writable: true,
 						configurable: true
 					});
-				} catch {}
+				} catch { }
 			}
 		}
 	} catch {

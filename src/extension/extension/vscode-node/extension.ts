@@ -33,7 +33,7 @@ function configureDevPackages() {
 }
 //#endregion
 
-import { GitHubDeviceFlowAuth } from '../../arduino/auth/githubDeviceFlowAuth';
+import { GitHubDeviceFlowAuth } from '../../arduino/auth/vscode-node/githubDeviceFlowAuth';
 
 export function activate(context: ExtensionContext, forceActivation?: boolean) {
 	GitHubDeviceFlowAuth.getInstance().installShim(context);

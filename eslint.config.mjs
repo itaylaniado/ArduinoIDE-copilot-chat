@@ -508,6 +508,7 @@ export default tseslint.config(
 			'./src/util/common/debugValueEditorGlobals.ts',
 			'./src/util/common/diff.ts',
 			'./src/util/common/progress.ts',
+			'./src/util/common/shims/theiaVsCodeShim.ts', // patches untyped Theia/Arduino IDE runtime objects
 			'./src/util/common/test/shims/chatTypes.ts',
 			'./src/util/common/test/shims/editing.ts',
 			'./src/util/common/test/shims/l10n.ts',
