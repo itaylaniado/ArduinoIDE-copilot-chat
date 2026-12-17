@@ -253,7 +253,8 @@ export class ArduinoCliService extends Disposable implements IArduinoCliService 
 	}
 
 	public async upload(sketchPath: string, fqbn: string, port: string): Promise<UploadResult> {
-		const args = ['upload', '-p', port, '--fqbn', fqbn, sketchPath];
+		// compile --upload so the board always gets the current sources (plain 'upload' flashes the last cached build)
+		const args = ['compile', '--upload', '-p', port, '--fqbn', fqbn, sketchPath];
 		const res = await this.execCli(args);
 		return {
 			success: res.code === 0,

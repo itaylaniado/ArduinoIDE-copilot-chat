@@ -10,8 +10,9 @@ import { IArduinoCliService } from '../../services/vscode-node/arduinoCliService
 import { IBoardContextService } from '../../services/vscode-node/boardContextService';
 import { ISketchService } from '../../services/vscode-node/sketchService';
 import { ISerialTelemetryService } from '../../services/vscode-node/serialTelemetryService';
-import { ISkillsService, SkillsService } from '../../services/vscode-node/skillsService';
-import { ICopilotApiService, CopilotApiService } from '../../services/vscode-node/copilotApiService';
+import { ISkillsService } from '../../services/vscode-node/skillsService';
+import { ICopilotApiService } from '../../services/vscode-node/copilotApiService';
+import { ISerialSessionService } from '../../services/vscode-node/serialSessionService';
 import { CopilotCliAgentBridge } from '../../orchestrator/vscode-node/copilotCliAgentBridge';
 import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 import { createServiceIdentifier } from '../../../../util/common/services';
@@ -39,8 +40,9 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		@IBoardContextService private readonly boardContextService: IBoardContextService,
 		@ISketchService private readonly sketchService: ISketchService,
 		@ISerialTelemetryService private readonly serialTelemetryService: ISerialTelemetryService,
-		@ISkillsService private readonly skillsService: ISkillsService = new SkillsService(sketchService),
-		@ICopilotApiService private readonly copilotApiService: ICopilotApiService = new CopilotApiService(),
+		@ISerialSessionService private readonly serialSessionService: ISerialSessionService,
+		@ISkillsService private readonly skillsService: ISkillsService,
+		@ICopilotApiService private readonly copilotApiService: ICopilotApiService,
 		@ITxpCourseService private readonly txpCourseService?: ITxpCourseService
 	) {
 		super();
@@ -49,6 +51,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 			this.boardContextService,
 			this.sketchService,
 			this.serialTelemetryService,
+			this.serialSessionService,
 			this.copilotApiService,
 			this.skillsService,
 			this.txpCourseService
@@ -68,23 +71,27 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		}));
 
 		this._register(this._agentBridge.onDidUpdateToolStatus(event => {
-			this._view?.webview.postMessage({
-				type: 'toolStatus',
-				messageId: event.messageId,
-				toolName: event.toolName,
-				status: event.status,
-				result: event.result
-			});
+			this._view?.webview.postMessage({ type: 'toolStatus', ...event, result: event.result?.slice(0, 4000) });
 		}));
 
 		this._register(this._agentBridge.onDidEditFile(event => {
-			this._view?.webview.postMessage({
-				type: 'fileEdited',
-				messageId: event.messageId,
-				filename: event.filename,
-				previousContent: event.previousContent,
-				explanation: event.explanation
-			});
+			this._view?.webview.postMessage({ type: 'fileEdited', ...event });
+		}));
+
+		this._register(this._agentBridge.onDidRequestConfirmation(event => {
+			this._view?.webview.postMessage({ type: 'confirm', ...event });
+		}));
+
+		this._register(this._agentBridge.onDidFinishTurn(event => {
+			this._view?.webview.postMessage({ type: 'turnDone', messageId: event.messageId });
+		}));
+
+		this._register(this.serialSessionService.onDidReceiveLines(lines => {
+			this._view?.webview.postMessage({ type: 'serialLines', lines: lines.map(l => l.text) });
+		}));
+
+		this._register(this.serialSessionService.onDidChangeState(state => {
+			this._view?.webview.postMessage({ type: 'serialState', state });
 		}));
 
 		this._register(this.boardContextService.onDidChangeBoard(board => {
@@ -124,6 +131,45 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 			switch (message.command) {
 				case 'sendMessage': {
 					await this._agentBridge.sendMessage(message.text, message.replyId);
+					break;
+				}
+				case 'cancel': {
+					this._agentBridge.cancel();
+					break;
+				}
+				case 'confirmResponse': {
+					this._agentBridge.resolveConfirmation(message.confirmationId, message.decision);
+					break;
+				}
+				case 'getCommands': {
+					this._view?.webview.postMessage({ type: 'updateCommands', commands: this._agentBridge.getSlashCommands() });
+					this._view?.webview.postMessage({ type: 'serialState', state: this.serialSessionService.state });
+					break;
+				}
+				case 'serialToggle': {
+					try {
+						if (this.serialSessionService.state.connected) {
+							await this.serialSessionService.disconnect();
+						} else {
+							const port = this.boardContextService.getActivePort();
+							if (!port) {
+								vscode.window.showWarningMessage('Select a port in the Arduino IDE first.');
+								break;
+							}
+							const baudRate = Number(message.baudRate) || 115200;
+							await this.serialSessionService.connect({ port, baudRate, fqbn: this.boardContextService.getActiveBoard().fqbn });
+						}
+					} catch (err) {
+						vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+					}
+					break;
+				}
+				case 'serialSend': {
+					try {
+						await this.serialSessionService.write(String(message.data ?? ''), 'lf');
+					} catch (err) {
+						vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+					}
 					break;
 				}
 				case 'applyToSketch': {
@@ -270,38 +316,30 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		});
 	}
 
+	/**
+	 * Apply a code block from chat. A complete sketch (setup + loop) replaces the file; anything else
+	 * replaces the selection or is inserted at the cursor, so partial snippets never wipe the file.
+	 */
 	private async applyCodeToActiveSketch(code: string): Promise<void> {
-		const editor = vscode.window.activeTextEditor;
-		if (editor) {
-			const document = editor.document;
-			const fullRange = new vscode.Range(
-				document.positionAt(0),
-				document.positionAt(document.getText().length)
-			);
-			await editor.edit(editBuilder => {
-				editBuilder.replace(fullRange, code);
-			});
-			vscode.window.showInformationMessage('Copilot code successfully applied to current sketch.');
-			return;
+		let editor = vscode.window.activeTextEditor;
+		if (!editor) {
+			const tabs = await this.sketchService.getSketchTabs();
+			const mainTab = tabs.find(t => t.isMainIno) || tabs[0];
+			if (!mainTab) {
+				vscode.window.showWarningMessage('No active Arduino sketch tab found to apply code.');
+				return;
+			}
+			editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(mainTab.uri));
 		}
-
-		// If no active editor, try finding main .ino tab
-		const tabs = await this.sketchService.getSketchTabs();
-		const mainTab = tabs.find(t => t.isMainIno) || tabs[0];
-		if (mainTab) {
-			const doc = await vscode.workspace.openTextDocument(mainTab.uri);
-			const editEditor = await vscode.window.showTextDocument(doc);
-			const fullRange = new vscode.Range(
-				doc.positionAt(0),
-				doc.positionAt(doc.getText().length)
-			);
-			await editEditor.edit(editBuilder => {
-				editBuilder.replace(fullRange, code);
-			});
-			vscode.window.showInformationMessage(`Copilot code applied to ${mainTab.name}.`);
-		} else {
-			vscode.window.showWarningMessage('No active Arduino sketch tab found to apply code.');
-		}
+		const document = editor.document;
+		const isFullSketch = /\bvoid\s+setup\s*\(/.test(code) && /\bvoid\s+loop\s*\(/.test(code);
+		const target = isFullSketch
+			? new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length))
+			: editor.selection;
+		await editor.edit(editBuilder => editBuilder.replace(target, code));
+		vscode.window.showInformationMessage(isFullSketch
+			? `Replaced ${path.basename(document.uri.fsPath)} with the suggested sketch (Undo to revert).`
+			: `Inserted code into ${path.basename(document.uri.fsPath)}.`);
 	}
 
 	private async refreshBoard(): Promise<void> {
@@ -511,7 +549,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 			? `<p dir="rtl">היי! אני <strong>TXP Copilot</strong>, העוזר של הקורס. אני יודע מה כבר למדנו בשיעורים ומה עוד לא, ואני יכול לחפש בסיכומי השיעורים.</p>
 				<p dir="rtl">אפשר לשאול על הקוד, על החיווט, או על כל נושא מהסיכומים. הלוח הנוכחי: <strong>${board.name}</strong>.</p>`
 			: `<p>Hello! I am your <strong>Arduino Copilot</strong>, tuned for physical computing and embedded microcontrollers on <strong>${board.name}</strong>.</p>
-				<p>Select a quick action below or ask a question about your sketch!</p>`;
+				<p>I can edit, compile, upload and test your sketch on the board over serial. Type <code>/</code> for commands or just ask.</p>`;
 
 		const txpChips = txp ? `
 		<button class="action-chip txp-chip" data-action="מה כבר למדנו בקורס, ומה עוד לא?">🎓 מה למדנו?</button>
@@ -530,6 +568,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		<div class="board-info">
 			<span class="board-chip" id="active-board-chip" title="Click to switch or select target board">${board.name}</span>
 			<span class="port-chip" id="active-port-chip">${port}</span>
+			<button class="serial-chip" id="serial-chip" title="Show serial monitor">Serial: off</button>
 			<div class="model-picker-container" id="model-picker-container">
 				<button class="model-chip" id="model-selector-btn" title="Click to switch AI Model">
 					<span id="active-model-icon">⚡</span>
@@ -561,17 +600,32 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		</div>
 	</div>
 
+	<div class="serial-panel" id="serial-panel">
+		<div class="serial-panel-header">
+			<span id="serial-status">Serial closed</span>
+			<select id="serial-baud" title="Baud rate">
+				<option>9600</option><option>19200</option><option>38400</option><option>57600</option><option selected>115200</option><option>230400</option><option>460800</option><option>921600</option>
+			</select>
+			<button class="serial-btn" id="serial-toggle-btn">Open</button>
+			<button class="serial-btn" id="serial-clear-btn" title="Clear output">Clear</button>
+		</div>
+		<pre class="serial-output" id="serial-output"></pre>
+		<input class="serial-input" id="serial-input" placeholder="Send to board (Enter)" />
+	</div>
+
 	<div class="chips-bar">${txpChips}
-		<button class="action-chip" data-action="Verify & Compile">⚡ Verify & Compile</button>
-		<button class="action-chip" data-action="Fix Errors">🛠️ Fix Errors</button>
-		<button class="action-chip" data-action="Check Pinout">📌 Check Pinout</button>
-		<button class="action-chip" data-action="Upload Sketch">🚀 Upload</button>
-		<button class="action-chip" data-action="Wire Sensor">🔌 Wire Component</button>
+		<button class="action-chip" data-action="/compile">Compile</button>
+		<button class="action-chip" data-action="/fix">Fix errors</button>
+		<button class="action-chip" data-action="/upload">Upload</button>
+		<button class="action-chip" data-action="/test ">Test on board</button>
+		<button class="action-chip" data-action="/calibrate ">Calibrate</button>
+		<button class="action-chip" data-action="/pinout">Pinout</button>
 	</div>
 
 	<div class="input-container">
+		<div class="slash-menu" id="slash-menu"></div>
 		<div class="input-box-wrapper">
-			<textarea id="chat-input" rows="1" placeholder="${txp ? 'שאלו את TXP Copilot… (Enter לשליחה)' : 'Ask Arduino Copilot... (Enter to send)'}" dir="auto"></textarea>
+			<textarea id="chat-input" rows="1" placeholder="${txp ? 'שאלו את TXP Copilot, או / לפקודות (Enter לשליחה)' : 'Ask, or type / for commands (Enter to send)'}" dir="auto"></textarea>
 			<button class="send-btn" id="send-btn" title="Send">➤</button>
 		</div>
 	</div>

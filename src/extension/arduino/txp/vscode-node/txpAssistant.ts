@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import { AgentTool } from '../../agent/vscode-node/agentTools';
 import { ToolDefinition } from '../../services/vscode-node/copilotApiService';
 import { ITxpCourseService } from './txpCourseService';
 import { TxpLesson } from '../common/txpParsing';
@@ -107,7 +108,7 @@ export async function buildTxpSystemPrompt(course: ITxpCourseService): Promise<s
 		`Use the course's own words and examples, and cite the lesson and section as a markdown link (e.g. [שיעור 4 · כפתורים](${course.getLessonUrl(4)})).\n` +
 		`- If the summaries do not cover it, say so in one sentence and then answer briefly within what the student already knows.\n` +
 		`- When the student wants to see a lesson, or the summary explains it better than you could, call \`open_course_summary\` to open it next to their code.\n` +
-		`- The IDE tools (edit_sketch_file, compile, upload) work on the student's real sketch; prefer explaining the change before editing, as the course asks.\n\n`;
+		`- The IDE tools (replace_in_file, write_file, compile, upload) work on the student's real sketch; prefer explaining the change before editing, as the course asks.\n\n`;
 
 	return prompt;
 }
@@ -149,4 +150,22 @@ export async function executeTxpTool(course: ITxpCourseService, name: string, ra
 	const openArgs: TxpOpenSummariesArgs = { lesson, section: args.section || undefined, mode: 'split' };
 	await vscode.commands.executeCommand(TXP_OPEN_SUMMARIES_COMMAND, openArgs);
 	return `Opened lesson ${lesson}${args.section ? ` at #${args.section}` : ''} next to the student's code.`;
+}
+
+/** The TXP course tools in the agent's tool format (the bridge offers them only while TXP mode is on). */
+export function createTxpAgentTools(course: ITxpCourseService): AgentTool[] {
+	const run = async (name: string, args: Readonly<Record<string, unknown>>): Promise<string> =>
+		(await executeTxpTool(course, name, JSON.stringify(args))) ?? `Error: unknown tool ${name}.`;
+	return [
+		{
+			definition: SEARCH_COURSE_SUMMARIES_TOOL,
+			label: args => `Search lesson summaries${typeof args.query === 'string' ? `: ${args.query}` : ''}`,
+			invoke: args => run(SEARCH_COURSE_SUMMARIES_TOOL.function.name, args),
+		},
+		{
+			definition: OPEN_COURSE_SUMMARY_TOOL,
+			label: args => `Open lesson ${typeof args.lesson === 'number' ? args.lesson : ''}`.trim(),
+			invoke: args => run(OPEN_COURSE_SUMMARY_TOOL.function.name, args),
+		},
+	];
 }

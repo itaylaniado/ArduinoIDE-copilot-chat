@@ -862,3 +862,214 @@ input:checked + .skill-slider:before {
 	text-underline-offset: 2px;
 	cursor: pointer;
 }
+
+/* ---------- Agent loop UI (tool rows, confirmations, stop, slash menu, serial) ---------- */
+
+.message-blocks > * + * {
+	margin-top: 6px;
+}
+
+.thinking-indicator {
+	display: none;
+	gap: 4px;
+	padding: 4px 0;
+}
+.message-row.working .thinking-indicator {
+	display: flex;
+}
+.thinking-indicator span {
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--vscode-descriptionForeground, #8c939d);
+	animation: pulse 1.2s infinite;
+}
+.thinking-indicator span:nth-child(2) { animation-delay: 0.2s; }
+.thinking-indicator span:nth-child(3) { animation-delay: 0.4s; }
+
+.tool-row {
+	font-size: 12px;
+	border-radius: 4px;
+	color: var(--vscode-descriptionForeground, #a0a0a0);
+}
+.tool-row summary {
+	cursor: pointer;
+	list-style: none;
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	padding: 2px 0;
+}
+.tool-row summary::-webkit-details-marker {
+	display: none;
+}
+.tool-row summary:hover .tool-label {
+	color: var(--vscode-foreground, #cccccc);
+}
+.tool-icon {
+	width: 14px;
+	text-align: center;
+	font-family: var(--vscode-editor-font-family);
+}
+.tool-row.running .tool-icon {
+	animation: spin 1s linear infinite;
+	color: var(--vscode-progressBar-background, var(--arduino-teal));
+}
+.tool-row.done .tool-icon { color: var(--vscode-testing-iconPassed, #4CAF50); }
+.tool-row.error .tool-icon { color: var(--vscode-errorForeground, #f14c4c); }
+.tool-row.skipped .tool-label { text-decoration: line-through; }
+.tool-result {
+	margin: 4px 0 4px 20px;
+	padding: 6px 8px;
+	max-height: 220px;
+	overflow: auto;
+	white-space: pre-wrap;
+	word-break: break-word;
+	font-size: 11px;
+	font-family: var(--vscode-editor-font-family);
+	background: var(--vscode-textCodeBlock-background, rgba(255, 255, 255, 0.04));
+	border-radius: 4px;
+}
+.tool-result:empty { display: none; }
+
+@keyframes spin {
+	from { transform: rotate(0deg); }
+	to { transform: rotate(360deg); }
+}
+
+.confirm-card {
+	border: 1px solid var(--vscode-focusBorder, var(--arduino-teal));
+	border-radius: 6px;
+	padding: 8px 10px;
+	background: var(--vscode-editorWidget-background, rgba(0, 151, 156, 0.08));
+}
+.confirm-text {
+	margin-bottom: 8px;
+	color: var(--vscode-foreground, #cccccc);
+}
+.confirm-actions {
+	display: flex;
+	gap: 6px;
+	flex-wrap: wrap;
+	font-size: 12px;
+	color: var(--vscode-descriptionForeground, #a0a0a0);
+}
+.confirm-btn {
+	padding: 3px 10px;
+	border-radius: 3px;
+	cursor: pointer;
+	font-size: 12px;
+	color: var(--vscode-button-secondaryForeground, #cccccc);
+	background: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.1));
+}
+.confirm-btn.primary {
+	color: var(--vscode-button-foreground, #ffffff);
+	background: var(--vscode-button-background, var(--arduino-teal));
+}
+.confirm-btn:hover { filter: brightness(1.15); }
+
+.file-edit-stat { font-family: var(--vscode-editor-font-family); font-size: 11px; }
+.file-edit-stat .added { color: var(--vscode-gitDecoration-addedResourceForeground, #4CAF50); }
+.file-edit-stat .removed { color: var(--vscode-gitDecoration-deletedResourceForeground, #f14c4c); }
+
+.send-btn.stop {
+	color: var(--vscode-errorForeground, #f14c4c);
+}
+
+.input-container { position: relative; }
+.slash-menu {
+	display: none;
+	position: absolute;
+	left: 10px;
+	right: 10px;
+	bottom: 100%;
+	max-height: 240px;
+	overflow-y: auto;
+	z-index: 20;
+	border-radius: 6px;
+	border: 1px solid var(--vscode-editorWidget-border, var(--arduino-border));
+	background: var(--vscode-editorSuggestWidget-background, #1e2327);
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+.slash-menu.open { display: block; }
+.slash-item {
+	display: flex;
+	gap: 8px;
+	padding: 4px 10px;
+	cursor: pointer;
+	font-size: 12px;
+}
+.slash-item.active, .slash-item:hover {
+	background: var(--vscode-editorSuggestWidget-selectedBackground, rgba(0, 151, 156, 0.25));
+}
+.slash-name { font-family: var(--vscode-editor-font-family); color: var(--vscode-textLink-foreground, var(--arduino-teal-light)); }
+.slash-desc { color: var(--vscode-descriptionForeground, #8c939d); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.serial-chip {
+	cursor: pointer;
+	padding: 2px 6px;
+	border-radius: 4px;
+	font-size: 10px;
+	font-family: var(--vscode-editor-font-family);
+	color: #a0a0a0;
+	background-color: rgba(255, 255, 255, 0.08);
+}
+.serial-chip.on {
+	color: var(--vscode-testing-iconPassed, #4CAF50);
+	background-color: rgba(76, 175, 80, 0.12);
+}
+
+.serial-panel {
+	display: none;
+	flex-direction: column;
+	border-top: 1px solid var(--vscode-panel-border, var(--arduino-border));
+	background: var(--vscode-terminal-background, var(--vscode-editor-background, #121417));
+	max-height: 35vh;
+}
+.serial-panel.open { display: flex; }
+.serial-panel-header {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground, #a0a0a0);
+}
+.serial-panel-header #serial-status {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.serial-panel select, .serial-input {
+	font-size: 11px;
+	color: var(--vscode-input-foreground, #cccccc);
+	background: var(--vscode-input-background, rgba(255, 255, 255, 0.06));
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 3px;
+}
+.serial-btn {
+	cursor: pointer;
+	padding: 1px 8px;
+	font-size: 11px;
+	border-radius: 3px;
+	color: var(--vscode-button-secondaryForeground, #cccccc);
+	background: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.1));
+}
+.serial-output {
+	flex: 1;
+	min-height: 60px;
+	overflow-y: auto;
+	margin: 0 8px;
+	padding: 4px 6px;
+	font-size: 11px;
+	font-family: var(--vscode-editor-font-family);
+	white-space: pre-wrap;
+	word-break: break-all;
+	color: var(--vscode-terminal-foreground, #d4d4d4);
+}
+.serial-input {
+	margin: 4px 8px 6px;
+	padding: 3px 6px;
+	font-family: var(--vscode-editor-font-family);
+}

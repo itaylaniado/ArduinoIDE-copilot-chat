@@ -92,6 +92,19 @@ export const BUILTIN_SKILLS: AgentSkill[] = [
 - **Peripheral Power Management**: Turn off internal peripherals (ADC, SPI, brown-out detectors) and disable onboard LEDs when going to sleep to minimize quiescent current draw to microamps.`,
 		isBuiltIn: true,
 		enabled: true
+	},
+	{
+		id: 'serial-test-harness',
+		name: 'Serial Test & Calibration Harness',
+		description: 'Write sketches the agent can drive over serial for hardware tests and calibration.',
+		instructions: `#### Serial Test & Calibration Harness:
+- **Machine-readable output**: Print one reading per line as \`key=value\` pairs separated by spaces (e.g. \`ax=0.012 ay=-0.004 az=1.002\`), so serial_capture_stats can compute min/max/mean/std without reading raw lines.
+- **Line commands**: Read commands with \`Serial.readStringUntil('\\n')\` in loop() (non-blocking: check \`Serial.available()\` first). Use short uppercase verbs: \`PING\`, \`READ <n>\`, \`STREAM ON|OFF\`, \`CAL ZERO\`, \`SET <key> <value>\`, \`SAVE\`.
+- **Acknowledge every command**: Reply \`OK <verb> ...\` or \`ERR <reason>\` so serial_exchange can wait for a deterministic pattern. Print \`READY\` once setup() finishes.
+- **Calibration loop**: 1) upload harness, 2) serial_connect, 3) wait for READY, 4) capture stats for each reference condition (ask the user to place the device as needed), 5) compute offsets/scales, 6) write them as named constants (or \`SET\`+\`SAVE\` to EEPROM/Preferences), 7) re-capture to verify the error is within tolerance, and report before/after numbers.
+- **Safety**: Before sending commands that move actuators (motors, servos, relays, heaters), tell the user what will move and keep default speeds/duty low.`,
+		isBuiltIn: true,
+		enabled: true
 	}
 ];
 

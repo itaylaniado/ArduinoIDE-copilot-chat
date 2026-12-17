@@ -3,14 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { IExtensionContribution } from '../../common/contributions';
 import { Disposable } from '../../../util/vs/base/common/lifecycle';
 import { IInstantiationService } from '../../../util/vs/platform/instantiation/common/instantiation';
-import { IArduinoCliService, ArduinoCliService } from '../services/vscode-node/arduinoCliService';
-import { IBoardContextService, BoardContextService } from '../services/vscode-node/boardContextService';
-import { ISketchService, SketchService } from '../services/vscode-node/sketchService';
-import { ISerialTelemetryService, SerialTelemetryService } from '../services/vscode-node/serialTelemetryService';
+import { IArduinoCliService } from '../services/vscode-node/arduinoCliService';
+import { IBoardContextService } from '../services/vscode-node/boardContextService';
+import { ISketchService } from '../services/vscode-node/sketchService';
+import { ISerialSessionService } from '../services/vscode-node/serialSessionService';
 import { ArduinoChatViewProvider } from '../webview/vscode-node/arduinoChatViewProvider';
 import { IVSCodeExtensionContext } from '../../../platform/extContext/common/extensionContext';
 import { GitHubDeviceFlowAuth } from '../auth/vscode-node/githubDeviceFlowAuth';
@@ -26,7 +27,7 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 		@IArduinoCliService private readonly arduinoCliService: IArduinoCliService,
 		@IBoardContextService private readonly boardContextService: IBoardContextService,
 		@ISketchService private readonly sketchService: ISketchService,
-		@ISerialTelemetryService private readonly serialTelemetryService: ISerialTelemetryService,
+		@ISerialSessionService private readonly serialSessionService: ISerialSessionService,
 		@IVSCodeExtensionContext private readonly extensionContext: IVSCodeExtensionContext,
 		@ITxpCourseService private readonly txpCourseService: ITxpCourseService
 	) {
@@ -105,7 +106,7 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 					title: `Uploading to ${activeBoard.name} on ${port}...`,
 					cancellable: false
 				}, async () => {
-					const res = await this.arduinoCliService.upload(activeSketch, activeBoard.fqbn, port);
+					const res = await this.serialSessionService.runWithPortReleased(() => this.arduinoCliService.upload(activeSketch, activeBoard.fqbn, port));
 					if (res.success) {
 						vscode.window.showInformationMessage('Upload SUCCESS!');
 					} else {

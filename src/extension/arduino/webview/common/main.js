@@ -48,7 +48,9 @@
 	}
 	if (txpCourseChip) {
 		txpCourseChip.addEventListener('click', () => {
-			if (txpCourseLabel) { txpCourseLabel.textContent = 'updating…'; }
+			if (txpCourseLabel) {
+				txpCourseLabel.textContent = 'updating…';
+			}
 			vscode.postMessage({ command: 'refreshCourse' });
 		});
 		vscode.postMessage({ command: 'getCourseInfo' });
@@ -128,44 +130,134 @@
 		});
 	}
 
-	let currentAssistantBubble = null;
-	let currentAssistantText = '';
+	/** messageId -> { row, blocks, textBlock, text, renderPending } */
+	const assistantMessages = new Map();
+	let busy = false;
+	let slashCommands = [];
+	let slashIndex = 0;
 
-	// Request initial auth status, models, and skills
+	const slashMenu = document.getElementById('slash-menu');
+	const serialChip = document.getElementById('serial-chip');
+	const serialPanel = document.getElementById('serial-panel');
+	const serialStatus = document.getElementById('serial-status');
+	const serialBaud = document.getElementById('serial-baud');
+	const serialToggleBtn = document.getElementById('serial-toggle-btn');
+	const serialClearBtn = document.getElementById('serial-clear-btn');
+	const serialOutput = document.getElementById('serial-output');
+	const serialInput = document.getElementById('serial-input');
+	const MAX_SERIAL_LINES = 500;
+
+	// Request initial auth status, models, skills and commands
 	vscode.postMessage({ command: 'getAuthStatus' });
 	vscode.postMessage({ command: 'getModels' });
 	vscode.postMessage({ command: 'getSkills' });
+	vscode.postMessage({ command: 'getCommands' });
+
+	function setBusy(value) {
+		busy = value;
+		if (sendBtn) {
+			sendBtn.textContent = value ? '■' : '➤';
+			sendBtn.title = value ? 'Stop' : 'Send';
+			sendBtn.classList.toggle('stop', value);
+		}
+	}
 
 	// Handle sending messages
 	function sendCurrentMessage() {
-		if (!chatInput) { return; }
+		if (!chatInput || busy) { return; }
 		const text = chatInput.value.trim();
 		if (!text) { return; }
+		hideSlashMenu();
 
-		// 1. Add User message bubble
 		appendUserMessage(text);
 		chatInput.value = '';
 		chatInput.style.height = 'auto';
 
-		// 2. Prepare Assistant reply bubble
 		const replyId = 'msg_' + Date.now();
-		currentAssistantBubble = createAssistantMessage(replyId);
-		currentAssistantText = '';
+		createAssistantMessage(replyId);
+		setBusy(true);
 
-		// 3. Post to extension
-		vscode.postMessage({
-			command: 'sendMessage',
-			text,
-			replyId
-		});
+		vscode.postMessage({ command: 'sendMessage', text, replyId });
 	}
 
 	if (sendBtn) {
-		sendBtn.addEventListener('click', sendCurrentMessage);
+		sendBtn.addEventListener('click', () => {
+			if (busy) {
+				vscode.postMessage({ command: 'cancel' });
+			} else {
+				sendCurrentMessage();
+			}
+		});
+	}
+
+	// Slash command menu
+	function visibleCommands() {
+		const value = chatInput ? chatInput.value : '';
+		const m = value.match(/^\/(\w*)$/);
+		if (!m) { return []; }
+		return slashCommands.filter(c => c.name.startsWith(m[1].toLowerCase()));
+	}
+
+	function hideSlashMenu() {
+		if (slashMenu) { slashMenu.classList.remove('open'); }
+	}
+
+	function renderSlashMenu() {
+		if (!slashMenu) { return; }
+		const items = visibleCommands();
+		if (items.length === 0) {
+			hideSlashMenu();
+			return;
+		}
+		slashIndex = Math.min(slashIndex, items.length - 1);
+		slashMenu.innerHTML = '';
+		items.forEach((c, i) => {
+			const item = document.createElement('div');
+			item.className = 'slash-item' + (i === slashIndex ? ' active' : '');
+			const name = document.createElement('span');
+			name.className = 'slash-name';
+			name.textContent = '/' + c.name;
+			const desc = document.createElement('span');
+			desc.className = 'slash-desc';
+			desc.textContent = c.description;
+			item.appendChild(name);
+			item.appendChild(desc);
+			item.addEventListener('mousedown', (e) => {
+				e.preventDefault();
+				completeSlash(c.name);
+			});
+			slashMenu.appendChild(item);
+		});
+		slashMenu.classList.add('open');
+	}
+
+	function completeSlash(name) {
+		if (!chatInput) { return; }
+		chatInput.value = '/' + name + ' ';
+		chatInput.focus();
+		hideSlashMenu();
 	}
 
 	if (chatInput) {
 		chatInput.addEventListener('keydown', (e) => {
+			const menuItems = visibleCommands();
+			if (menuItems.length > 0 && slashMenu && slashMenu.classList.contains('open')) {
+				if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+					e.preventDefault();
+					slashIndex = (slashIndex + (e.key === 'ArrowDown' ? 1 : menuItems.length - 1)) % menuItems.length;
+					renderSlashMenu();
+					return;
+				}
+				if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && chatInput.value.length > 1 && !slashCommands.some(c => '/' + c.name === chatInput.value))) {
+					e.preventDefault();
+					completeSlash(menuItems[slashIndex].name);
+					return;
+				}
+				if (e.key === 'Escape') {
+					hideSlashMenu();
+					return;
+				}
+			}
 			if (e.key === 'Enter' && !e.shiftKey) {
 				e.preventDefault();
 				sendCurrentMessage();
@@ -223,6 +315,8 @@
 
 		// Auto-resize input textarea
 		chatInput.addEventListener('input', () => {
+			slashIndex = 0;
+			renderSlashMenu();
 			chatInput.style.height = 'auto';
 			chatInput.style.height = Math.min(chatInput.scrollHeight, 120) + 'px';
 		});
@@ -253,12 +347,15 @@
 		const target = e.target;
 		if (!target) { return; }
 		const chip = target.closest('.action-chip');
-		if (chip) {
+		if (chip && chatInput && !busy) {
 			const actionText = chip.getAttribute('data-action') || chip.textContent.trim();
-			if (chatInput) {
-				chatInput.value = actionText;
+			chatInput.value = actionText;
+			if (actionText.endsWith(' ')) {
+				// Commands that need an argument: let the user finish typing.
+				chatInput.focus();
+			} else {
+				sendCurrentMessage();
 			}
-			sendCurrentMessage();
 		}
 	});
 
@@ -281,32 +378,52 @@
 
 		switch (message.type) {
 			case 'chunk': {
-				if (currentAssistantBubble && currentAssistantBubble.markdownContent) {
-					currentAssistantText += message.chunk;
-					renderMarkdown(currentAssistantBubble.markdownContent, currentAssistantText);
-					scrollToBottom();
-				}
+				appendChunk(message.messageId, message.chunk);
 				break;
 			}
 			case 'toolStatus': {
-				if (currentAssistantBubble && currentAssistantBubble.toolBadges) {
-					updateToolBadge(currentAssistantBubble.toolBadges, message.toolName, message.status, message.result);
+				updateToolRow(message);
+				break;
+			}
+			case 'fileEdited': {
+				const msg = assistantMessages.get(message.messageId);
+				if (msg) {
+					renderFileEditCard(msg, message);
 					scrollToBottom();
 				}
 				break;
 			}
-			case 'fileEdited': {
-				if (currentAssistantBubble && currentAssistantBubble.bubble) {
-					renderFileEditCard(currentAssistantBubble.bubble, message.filename, message.previousContent, message.explanation);
-					scrollToBottom();
+			case 'confirm': {
+				renderConfirmation(message);
+				break;
+			}
+			case 'turnDone': {
+				const msg = assistantMessages.get(message.messageId);
+				if (msg) {
+					flushRender(msg);
+					msg.row.classList.remove('working');
+					msg.row.querySelectorAll('.confirm-card:not(.answered)').forEach(card => card.remove());
 				}
+				setBusy(false);
+				break;
+			}
+			case 'updateCommands': {
+				slashCommands = message.commands || [];
+				break;
+			}
+			case 'serialLines': {
+				appendSerialLines(message.lines || []);
+				break;
+			}
+			case 'serialState': {
+				updateSerialState(message.state || {});
 				break;
 			}
 			case 'revertResult': {
 				if (message.success) {
 					const btns = document.querySelectorAll(`.file-edit-revert-btn[data-filename="${message.filename}"]`);
 					btns.forEach(btn => {
-						btn.textContent = '✓ Reverted';
+						btn.textContent = 'Undone';
 						btn.classList.add('reverted');
 						btn.disabled = true;
 					});
@@ -348,7 +465,9 @@
 				break;
 			}
 			case 'updateCourseInfo': {
-				if (txpCourseLabel) { txpCourseLabel.textContent = message.label || 'TXP'; }
+				if (txpCourseLabel) {
+					txpCourseLabel.textContent = message.label || 'TXP';
+				}
 				if (txpCourseChip) {
 					txpCourseChip.classList.toggle('offline', !!message.error);
 					txpCourseChip.title = message.error
@@ -480,99 +599,213 @@
 
 	function createAssistantMessage(id) {
 		const row = document.createElement('div');
-		row.className = 'message-row assistant';
+		row.className = 'message-row assistant working';
 		row.id = id;
 
 		const sender = document.createElement('div');
 		sender.className = 'message-sender';
-		sender.innerHTML = '<span>' + assistantName + '</span>';
+		sender.textContent = assistantName;
 
 		const bubble = document.createElement('div');
 		bubble.className = 'message-bubble';
 
-		const toolBadges = document.createElement('div');
-		toolBadges.className = 'tool-badges';
+		const blocks = document.createElement('div');
+		blocks.className = 'message-blocks';
+		bubble.appendChild(blocks);
 
-		const markdownContent = document.createElement('div');
-		markdownContent.className = 'markdown-content';
-		markdownContent.setAttribute('dir', 'auto');
-
-		bubble.appendChild(toolBadges);
-		bubble.appendChild(markdownContent);
+		const thinking = document.createElement('div');
+		thinking.className = 'thinking-indicator';
+		thinking.innerHTML = '<span></span><span></span><span></span>';
+		bubble.appendChild(thinking);
 
 		row.appendChild(sender);
 		row.appendChild(bubble);
-
 		if (messagesContainer) {
 			messagesContainer.appendChild(row);
 		}
+		const msg = { row, bubble, blocks, textBlock: null, text: '', renderPending: false, toolRows: new Map() };
+		assistantMessages.set(id, msg);
 		scrollToBottom();
-
-		return { row, bubble, toolBadges, markdownContent };
+		return msg;
 	}
 
-	function updateToolBadge(container, toolName, status, result) {
-		let badge = container.querySelector(`.tool-badge[data-tool="${toolName}"]`);
-		if (!badge) {
-			badge = document.createElement('div');
-			badge.setAttribute('data-tool', toolName);
-			container.appendChild(badge);
+	/** Text after a tool call goes into a new block, so text and tools stay in order. */
+	function appendChunk(messageId, chunk) {
+		const msg = assistantMessages.get(messageId);
+		if (!msg) { return; }
+		if (!msg.textBlock) {
+			msg.textBlock = document.createElement('div');
+			msg.textBlock.className = 'markdown-content';
+			msg.textBlock.setAttribute('dir', 'auto');
+			msg.blocks.appendChild(msg.textBlock);
+			msg.text = '';
 		}
-		badge.className = `tool-badge ${status}`;
-
-		const icon = status === 'running' ? '⏳' : status === 'done' ? '✓' : '⚠️';
-		const label = toolName.replace('arduino_', '').replace('txp_', 'course ').replace(/_/g, ' ');
-		badge.textContent = `${icon} ${label}${result ? ': ' + result : ''}`;
+		msg.text += chunk;
+		if (!msg.renderPending) {
+			msg.renderPending = true;
+			requestAnimationFrame(() => flushRender(msg));
+		}
 	}
 
-	function renderFileEditCard(bubble, filename, previousContent, explanation) {
-		let card = bubble.querySelector(`.file-edit-card[data-filename="${filename}"]`);
-		if (card) {
-			const exp = card.querySelector('.file-edit-explanation');
-			if (exp && explanation) { exp.textContent = explanation; }
-			return;
+	function flushRender(msg) {
+		msg.renderPending = false;
+		if (msg.textBlock) {
+			renderMarkdown(msg.textBlock, msg.text);
+			scrollToBottom();
 		}
+	}
 
-		card = document.createElement('div');
+	function endTextBlock(msg) {
+		if (msg.textBlock) {
+			flushRender(msg);
+			msg.textBlock = null;
+		}
+	}
+
+	function updateToolRow(event) {
+		const msg = assistantMessages.get(event.messageId);
+		if (!msg) { return; }
+		let row = msg.toolRows.get(event.callId);
+		if (!row) {
+			endTextBlock(msg);
+			row = document.createElement('details');
+			row.className = 'tool-row';
+			const summary = document.createElement('summary');
+			const icon = document.createElement('span');
+			icon.className = 'tool-icon';
+			const label = document.createElement('span');
+			label.className = 'tool-label';
+			summary.appendChild(icon);
+			summary.appendChild(label);
+			const body = document.createElement('pre');
+			body.className = 'tool-result';
+			row.appendChild(summary);
+			row.appendChild(body);
+			msg.blocks.appendChild(row);
+			msg.toolRows.set(event.callId, row);
+		}
+		row.className = 'tool-row ' + event.status;
+		const icons = { running: '⟳', done: '✓', error: '✗', skipped: '–' };
+		row.querySelector('.tool-icon').textContent = icons[event.status] || '•';
+		row.querySelector('.tool-label').textContent = event.label || event.toolName;
+		if (event.result) {
+			row.querySelector('.tool-result').textContent = event.result;
+		}
+		scrollToBottom();
+	}
+
+	function renderConfirmation(event) {
+		const msg = assistantMessages.get(event.messageId);
+		if (!msg) { return; }
+		endTextBlock(msg);
+		const card = document.createElement('div');
+		card.className = 'confirm-card';
+		const text = document.createElement('div');
+		text.className = 'confirm-text';
+		text.textContent = event.message;
+		const actions = document.createElement('div');
+		actions.className = 'confirm-actions';
+		const choices = [['allow', 'Allow', 'primary'], ['allowSession', 'Allow for session', ''], ['skip', 'Skip', '']];
+		for (const [decision, labelText, cls] of choices) {
+			const btn = document.createElement('button');
+			btn.className = 'confirm-btn ' + cls;
+			btn.textContent = labelText;
+			btn.addEventListener('click', () => {
+				vscode.postMessage({ command: 'confirmResponse', confirmationId: event.confirmationId, decision });
+				card.classList.add('answered');
+				actions.textContent = decision === 'skip' ? 'Skipped' : 'Allowed';
+			});
+			actions.appendChild(btn);
+		}
+		card.appendChild(text);
+		card.appendChild(actions);
+		msg.blocks.appendChild(card);
+		scrollToBottom();
+	}
+
+	function renderFileEditCard(msg, event) {
+		endTextBlock(msg);
+		const card = document.createElement('div');
 		card.className = 'file-edit-card';
-		card.setAttribute('data-filename', filename);
 
 		const info = document.createElement('div');
 		info.className = 'file-edit-info';
 
 		const title = document.createElement('div');
-		title.innerHTML = `⚡ Modified <span class="file-edit-filename">${escapeHtml(filename)}</span>`;
+		const name = document.createElement('span');
+		name.className = 'file-edit-filename';
+		name.textContent = event.filename;
+		const stat = document.createElement('span');
+		stat.className = 'file-edit-stat';
+		stat.innerHTML = '<span class="added">+' + (event.added || 0) + '</span> <span class="removed">−' + (event.removed || 0) + '</span>';
+		title.appendChild(name);
+		title.appendChild(document.createTextNode(' '));
+		title.appendChild(stat);
 
 		const exp = document.createElement('div');
 		exp.className = 'file-edit-explanation';
-		exp.textContent = explanation;
+		exp.textContent = event.explanation || '';
 
 		info.appendChild(title);
 		info.appendChild(exp);
 
 		const revertBtn = document.createElement('button');
 		revertBtn.className = 'file-edit-revert-btn';
-		revertBtn.setAttribute('data-filename', filename);
-		revertBtn.textContent = '↩ Revert Edit';
-		revertBtn.title = 'Undo this modification and restore previous code';
+		revertBtn.setAttribute('data-filename', event.filename);
+		revertBtn.textContent = 'Undo';
+		revertBtn.title = 'Restore the file as it was before this edit';
 		revertBtn.addEventListener('click', () => {
-			vscode.postMessage({
-				command: 'revertEdit',
-				filename: filename,
-				previousContent: previousContent
-			});
-			revertBtn.textContent = 'Reverting...';
+			vscode.postMessage({ command: 'revertEdit', filename: event.filename, previousContent: event.previousContent });
+			revertBtn.textContent = 'Undoing…';
 		});
 
 		card.appendChild(info);
 		card.appendChild(revertBtn);
+		msg.blocks.appendChild(card);
+	}
 
-		const markdownContent = bubble.querySelector('.markdown-content');
-		if (markdownContent) {
-			bubble.insertBefore(card, markdownContent);
-		} else {
-			bubble.appendChild(card);
+	// Serial panel
+	function appendSerialLines(lines) {
+		if (!serialOutput || lines.length === 0) { return; }
+		const atBottom = serialOutput.scrollTop + serialOutput.clientHeight >= serialOutput.scrollHeight - 4;
+		serialOutput.textContent += lines.join('\n') + '\n';
+		const all = serialOutput.textContent.split('\n');
+		if (all.length > MAX_SERIAL_LINES) {
+			serialOutput.textContent = all.slice(all.length - MAX_SERIAL_LINES).join('\n');
 		}
+		if (atBottom) { serialOutput.scrollTop = serialOutput.scrollHeight; }
+	}
+
+	function updateSerialState(state) {
+		const label = state.connected ? state.port + ' @ ' + state.baudRate : (state.suspended ? 'Paused for upload…' : 'Serial closed');
+		if (serialStatus) { serialStatus.textContent = label + (!state.connected && state.lastError ? ' — ' + state.lastError : ''); }
+		if (serialToggleBtn) { serialToggleBtn.textContent = state.connected ? 'Close' : 'Open'; }
+		if (serialChip) {
+			serialChip.textContent = state.connected ? 'Serial: ' + state.baudRate : 'Serial: off';
+			serialChip.classList.toggle('on', !!state.connected);
+		}
+		if (serialBaud && state.baudRate) { serialBaud.value = String(state.baudRate); }
+		if (state.connected && serialPanel) { serialPanel.classList.add('open'); }
+	}
+
+	if (serialChip && serialPanel) {
+		serialChip.addEventListener('click', () => serialPanel.classList.toggle('open'));
+	}
+	if (serialToggleBtn) {
+		serialToggleBtn.addEventListener('click', () => {
+			vscode.postMessage({ command: 'serialToggle', baudRate: serialBaud ? serialBaud.value : 115200 });
+		});
+	}
+	if (serialClearBtn && serialOutput) {
+		serialClearBtn.addEventListener('click', () => { serialOutput.textContent = ''; });
+	}
+	if (serialInput) {
+		serialInput.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter') {
+				vscode.postMessage({ command: 'serialSend', data: serialInput.value });
+				serialInput.value = '';
+			}
+		});
 	}
 
 	function renderMarkdown(container, rawText) {

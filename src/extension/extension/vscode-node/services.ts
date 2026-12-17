@@ -12,6 +12,7 @@ import { ISketchService, SketchService } from '../../arduino/services/vscode-nod
 import { ISerialTelemetryService, SerialTelemetryService } from '../../arduino/services/vscode-node/serialTelemetryService';
 import { ISkillsService, SkillsService } from '../../arduino/services/vscode-node/skillsService';
 import { ICopilotApiService, CopilotApiService } from '../../arduino/services/vscode-node/copilotApiService';
+import { ISerialSessionService, SerialSessionService } from '../../arduino/services/vscode-node/serialSessionService';
 import { ITxpCourseService, TxpCourseService } from '../../arduino/txp/vscode-node/txpCourseService';
 import { IAuthenticationService } from '../../../platform/authentication/common/authentication';
 import { ICopilotTokenManager } from '../../../platform/authentication/common/copilotTokenManager';
@@ -274,6 +275,7 @@ export function registerServices(builder: IInstantiationServiceBuilder, extensio
 	builder.define(ISkillsService, new SyncDescriptor(SkillsService));
 	builder.define(ITxpCourseService, new SyncDescriptor(TxpCourseService));
 	builder.define(ICopilotApiService, new SyncDescriptor(CopilotApiService));
+	builder.define(ISerialSessionService, new SyncDescriptor(SerialSessionService));
 	builder.define(IUndesiredModelsManager, new SyncDescriptor(UndesiredModels.Manager));
 	builder.define(ICopilotInlineCompletionItemProviderService, new SyncDescriptor(CopilotInlineCompletionItemProviderService));
 	builder.define(ISimilarFilesContextService, new SyncDescriptor(SimilarFilesContextService));
