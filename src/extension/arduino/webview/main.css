@@ -767,3 +767,98 @@ input:checked + .skill-slider:before {
 .btn-new-skill:hover {
 	background-color: var(--arduino-teal-dark);
 }
+
+/* ---------- TXP course mode ---------- */
+.txp-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	padding: 6px 12px;
+	background-color: var(--arduino-charcoal);
+	border-bottom: 1px solid var(--arduino-border);
+	font-size: 11px;
+}
+
+.txp-course-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	color: var(--vscode-foreground, #cccccc);
+	cursor: pointer;
+	font-size: 11px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.txp-course-chip:hover #txp-course-label {
+	color: var(--arduino-teal-light);
+}
+.txp-course-chip.offline #txp-course-label {
+	color: var(--arduino-orange);
+}
+
+.txp-logo {
+	background-color: var(--arduino-orange);
+	color: #ffffff;
+	font-weight: 700;
+	font-size: 10px;
+	letter-spacing: 0.5px;
+	padding: 1px 6px;
+	border-radius: 3px;
+	flex-shrink: 0;
+}
+
+.txp-actions {
+	display: flex;
+	gap: 4px;
+	flex-shrink: 0;
+}
+
+.txp-btn {
+	background-color: var(--arduino-teal-subtle);
+	color: var(--arduino-teal-light);
+	border: 1px solid var(--arduino-teal);
+	padding: 2px 8px;
+	border-radius: 10px;
+	font-size: 10px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background 0.15s ease;
+}
+.txp-btn:hover {
+	background-color: var(--arduino-teal);
+	color: #ffffff;
+}
+
+.action-chip.txp-chip {
+	border-color: var(--arduino-orange);
+}
+
+/* Hebrew answers: each paragraph picks its own direction, code always stays left-to-right */
+.markdown-content p,
+.markdown-content li,
+.markdown-content h2,
+.markdown-content h3,
+.markdown-content td,
+.message-row.user .message-bubble {
+	unicode-bidi: plaintext;
+	text-align: start;
+}
+.markdown-content pre,
+.markdown-content code {
+	direction: ltr;
+	unicode-bidi: isolate;
+	text-align: left;
+}
+#chat-input {
+	unicode-bidi: plaintext;
+}
+
+.markdown-content a.md-link {
+	color: var(--arduino-teal-light);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}

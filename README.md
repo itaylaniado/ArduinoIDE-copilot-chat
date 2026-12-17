@@ -73,6 +73,18 @@ Arduino IDE 2.x is built on Eclipse Theia and Electron. Because Theia implements
 
 ---
 
+### 9. TXP Course Mode (for TXP students)
+
+This variant is set up for students of the **TXP** physical computing course ([txpclass.com](https://txpclass.com)). It is on by default (`arduino.copilot.txp.enabled`).
+
+- **Knows what the class has learned.** The assistant reads the course context file [`course.txt`](https://txpclass.com/course.txt), which the teacher updates every week. It covers what students already know, what comes later, the course vocabulary, and how the course wants help to be given. The extension checks for a new version every 12 hours (`arduino.copilot.txp.refreshHours`), keeps the last copy for offline use, and shows the version in the chat header (`TXP2027 · lessons 1–7 of 13 · updated …`). Click the header to update right away.
+- **Answers from the lesson summaries.** The assistant can search the lesson summaries (Hebrew or English questions). It answers in the course's words and links to the right lesson and section. The lesson list comes from the site itself, so new summaries appear automatically.
+- **Summaries inside the IDE.** **📖 Summaries** opens the course site beside the code (split view). **⛶** opens it as the main window. The viewer has a lesson picker, Split/Main buttons, "open in browser", and **🤖 Ask about this lesson**. Lesson links in the chat open in the viewer.
+- **Commands** (category *TXP*): *Open Lesson Summaries*, *…Beside the Code*, *…as Main Window*, *Open Lesson Summary…*, *Update Course Info Now*, *Explain Selected Code (Course Words)* (also in the editor right-click menu).
+- **Settings:** `arduino.copilot.txp.siteUrl`, `arduino.copilot.txp.courseContextUrl`, `arduino.copilot.txp.refreshHours`, `arduino.copilot.txp.summariesOpenMode` (`remember` / `split` / `main`).
+
+Turning TXP mode off brings back the general Arduino Copilot behaviour.
+
 ## Architecture
 
 ```

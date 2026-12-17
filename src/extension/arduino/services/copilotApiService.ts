@@ -11,8 +11,13 @@ import { Disposable } from '../../../util/vs/base/common/lifecycle';
 import { GitHubDeviceFlowAuth } from '../auth/githubDeviceFlowAuth';
 
 export interface ChatMessageParam {
-	role: 'system' | 'user' | 'assistant';
-	content: string;
+	role: 'system' | 'user' | 'assistant' | 'tool';
+	/** `null` only on assistant messages that carry `tool_calls` and no text. */
+	content: string | null;
+	/** Set on assistant messages that requested tool calls (needed to send tool results back). */
+	tool_calls?: ToolCallResult[];
+	/** Set on `tool` role messages: the id of the call this message answers. */
+	tool_call_id?: string;
 }
 
 export interface ToolDefinition {

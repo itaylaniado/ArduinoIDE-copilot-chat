@@ -33,6 +33,35 @@
 	const closeSkillsBtn = document.getElementById('close-skills-btn');
 	const skillsList = document.getElementById('skills-list');
 	const newSkillBtn = document.getElementById('new-skill-btn');
+	const txpCourseChip = document.getElementById('txp-course-chip');
+	const txpCourseLabel = document.getElementById('txp-course-label');
+	const txpOpenSplit = document.getElementById('txp-open-split');
+	const txpOpenMain = document.getElementById('txp-open-main');
+	const assistantName = document.body.classList.contains('txp-mode') ? 'TXP Copilot' : 'Arduino Copilot';
+
+	// TXP course: open the lesson summaries / refresh the weekly course context
+	if (txpOpenSplit) {
+		txpOpenSplit.addEventListener('click', () => vscode.postMessage({ command: 'openSummaries', mode: 'split' }));
+	}
+	if (txpOpenMain) {
+		txpOpenMain.addEventListener('click', () => vscode.postMessage({ command: 'openSummaries', mode: 'main' }));
+	}
+	if (txpCourseChip) {
+		txpCourseChip.addEventListener('click', () => {
+			if (txpCourseLabel) txpCourseLabel.textContent = 'updating…';
+			vscode.postMessage({ command: 'refreshCourse' });
+		});
+		vscode.postMessage({ command: 'getCourseInfo' });
+	}
+
+	// Links in assistant answers: course links open inside the IDE, others in the browser
+	document.addEventListener('click', (e) => {
+		const link = e.target && e.target.closest ? e.target.closest('a.md-link') : null;
+		if (link) {
+			e.preventDefault();
+			vscode.postMessage({ command: 'openLink', url: link.getAttribute('data-href') });
+		}
+	});
 
 	let isCurrentlySignedIn = authBtn ? authBtn.classList.contains('signed-in') : false;
 	let currentAvailableModels = [];
@@ -311,6 +340,23 @@
 				renderModelPicker(currentAvailableModels, currentSelectedModel);
 				break;
 			}
+			case 'injectPrompt': {
+				if (chatInput && message.text) {
+					chatInput.value = message.text;
+					sendCurrentMessage();
+				}
+				break;
+			}
+			case 'updateCourseInfo': {
+				if (txpCourseLabel) txpCourseLabel.textContent = message.label || 'TXP';
+				if (txpCourseChip) {
+					txpCourseChip.classList.toggle('offline', !!message.error);
+					txpCourseChip.title = message.error
+						? 'Could not update: ' + message.error + ' (click to retry)'
+						: 'Course info is updated automatically every week. Click to update now.';
+				}
+				break;
+			}
 			case 'updateSkills': {
 				currentSkills = message.skills || [];
 				renderSkillsList(currentSkills);
@@ -424,6 +470,7 @@
 		const bubble = document.createElement('div');
 		bubble.className = 'message-bubble';
 		bubble.textContent = text;
+		bubble.setAttribute('dir', 'auto');
 
 		row.appendChild(sender);
 		row.appendChild(bubble);
@@ -438,7 +485,7 @@
 
 		const sender = document.createElement('div');
 		sender.className = 'message-sender';
-		sender.innerHTML = '<span>Arduino Copilot</span>';
+		sender.innerHTML = '<span>' + assistantName + '</span>';
 
 		const bubble = document.createElement('div');
 		bubble.className = 'message-bubble';
@@ -448,6 +495,7 @@
 
 		const markdownContent = document.createElement('div');
 		markdownContent.className = 'markdown-content';
+		markdownContent.setAttribute('dir', 'auto');
 
 		bubble.appendChild(toolBadges);
 		bubble.appendChild(markdownContent);
@@ -473,7 +521,7 @@
 		badge.className = `tool-badge ${status}`;
 
 		const icon = status === 'running' ? '⏳' : status === 'done' ? '✓' : '⚠️';
-		const label = toolName.replace('arduino_', '').replace(/_/g, ' ');
+		const label = toolName.replace('arduino_', '').replace('txp_', 'course ').replace(/_/g, ' ');
 		badge.textContent = `${icon} ${label}${result ? ': ' + result : ''}`;
 	}
 
@@ -643,7 +691,8 @@
 		return escapeHtml(text)
 			.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
 			.replace(/\*(.*?)\*/g, '<em>$1</em>')
-			.replace(/`([^`]+)`/g, '<code>$1</code>');
+			.replace(/`([^`]+)`/g, '<code>$1</code>')
+			.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="#" class="md-link" data-href="$2" title="$2">$1</a>');
 	}
 
 	function escapeHtml(text) {

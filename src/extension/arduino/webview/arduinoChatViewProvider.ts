@@ -17,6 +17,8 @@ import { Disposable } from '../../../util/vs/base/common/lifecycle';
 import { createServiceIdentifier } from '../../../util/common/services';
 import { GitHubDeviceFlowAuth } from '../auth/githubDeviceFlowAuth';
 import { DEFAULT_MAIN_CSS, DEFAULT_MAIN_JS } from './webviewAssets';
+import { ITxpCourseService, TxpCourseSnapshot } from '../txp/txpCourseService';
+import { TXP_OPEN_SUMMARIES_COMMAND, TxpOpenSummariesArgs } from '../txp/txpAssistant';
 
 export interface IArduinoChatViewProvider {
 	readonly _serviceBrand: undefined;
@@ -38,7 +40,8 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		@ISketchService private readonly sketchService: ISketchService,
 		@ISerialTelemetryService private readonly serialTelemetryService: ISerialTelemetryService,
 		@ISkillsService private readonly skillsService: ISkillsService = new SkillsService(sketchService),
-		@ICopilotApiService private readonly copilotApiService: ICopilotApiService = new CopilotApiService()
+		@ICopilotApiService private readonly copilotApiService: ICopilotApiService = new CopilotApiService(),
+		@ITxpCourseService private readonly txpCourseService?: ITxpCourseService
 	) {
 		super();
 		this._agentBridge = this._register(new CopilotCliAgentBridge(
@@ -47,8 +50,13 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 			this.sketchService,
 			this.serialTelemetryService,
 			this.copilotApiService,
-			this.skillsService
+			this.skillsService,
+			this.txpCourseService
 		));
+
+		if (this.txpCourseService) {
+			this._register(this.txpCourseService.onDidChange(snapshot => this.postCourseInfo(snapshot)));
+		}
 
 		// Pipe streaming events from Agent Bridge to Webview
 		this._register(this._agentBridge.onDidReceiveChunk(event => {
@@ -159,6 +167,34 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 						signedIn: !!session,
 						user: session?.account.label || ''
 					});
+					break;
+				}
+				case 'openSummaries': {
+					const args: TxpOpenSummariesArgs = {
+						lesson: typeof message.lesson === 'number' ? message.lesson : undefined,
+						mode: message.mode === 'main' ? 'main' : 'split'
+					};
+					await vscode.commands.executeCommand(TXP_OPEN_SUMMARIES_COMMAND, args);
+					break;
+				}
+				case 'openLink': {
+					await this.openLink(String(message.url || ''));
+					break;
+				}
+				case 'refreshCourse': {
+					if (this.txpCourseService) {
+						const snapshot = await this.txpCourseService.refresh(true);
+						this.postCourseInfo(snapshot);
+						if (snapshot.lastError) {
+							vscode.window.showWarningMessage(`Could not update the TXP course info: ${snapshot.lastError}`);
+						}
+					}
+					break;
+				}
+				case 'getCourseInfo': {
+					if (this.txpCourseService) {
+						this.postCourseInfo(this.txpCourseService.getSnapshot());
+					}
 					break;
 				}
 				case 'getModels': {
@@ -365,6 +401,47 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		}
 	}
 
+	/** Show the chat and send `prompt` as if the student had typed it. */
+	public async askAssistant(prompt: string): Promise<void> {
+		await vscode.commands.executeCommand(`${ArduinoChatViewProvider.viewType}.focus`);
+		// The view may still be resolving; give it a moment before posting.
+		for (let i = 0; i < 20 && !this._view; i++) {
+			await new Promise(r => setTimeout(r, 100));
+		}
+		this._view?.webview.postMessage({ type: 'injectPrompt', text: prompt });
+	}
+
+	/** Course site links open in the summaries viewer; anything else goes to the system browser. */
+	private async openLink(url: string): Promise<void> {
+		if (!/^https?:\/\//i.test(url)) {
+			return;
+		}
+		const site = this.txpCourseService?.getSiteUrl();
+		if (site && this.txpCourseService?.isEnabled() && url.startsWith(site)) {
+			const parsed = vscode.Uri.parse(url);
+			const lessonMatch = /lessons\/(\d+)/.exec(parsed.path);
+			const args: TxpOpenSummariesArgs = {
+				lesson: lessonMatch ? Number(lessonMatch[1]) : undefined,
+				section: parsed.fragment || undefined,
+				url,
+				mode: 'split'
+			};
+			await vscode.commands.executeCommand(TXP_OPEN_SUMMARIES_COMMAND, args);
+			return;
+		}
+		await vscode.env.openExternal(vscode.Uri.parse(url));
+	}
+
+	private postCourseInfo(snapshot: TxpCourseSnapshot): void {
+		this._view?.webview.postMessage({
+			type: 'updateCourseInfo',
+			enabled: snapshot.enabled,
+			label: describeCourse(snapshot),
+			lessons: snapshot.lessons.map(l => ({ n: l.n, title: l.title })),
+			error: snapshot.lastError || ''
+		});
+	}
+
 	private getHtmlForWebview(_webview: vscode.Webview): string {
 		// Use bundled default assets (guaranteed non-empty, immune to path or I/O resolution errors)
 		let inlineCss = DEFAULT_MAIN_CSS;
@@ -413,16 +490,42 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		const signedIn = !!session;
 		const authLabel = signedIn ? `👤 ${session!.account.label}` : '🔑 Sign In';
 		const selectedModel = this.copilotApiService.getSelectedModel();
+		const course = this.txpCourseService?.getSnapshot();
+		const txp = !!course?.enabled;
+		const courseLabel = course ? escapeHtml(describeCourse(course)) : '';
+		const assistantName = txp ? 'TXP Copilot' : 'Arduino Copilot';
+
+		const txpBanner = txp ? `
+	<div class="txp-banner" id="txp-banner">
+		<button class="txp-course-chip" id="txp-course-chip" title="Click to update the course info now">
+			<span class="txp-logo">TXP</span>
+			<span id="txp-course-label">${courseLabel}</span>
+		</button>
+		<div class="txp-actions">
+			<button class="txp-btn" id="txp-open-split" title="Open the lesson summaries next to your code">📖 Summaries</button>
+			<button class="txp-btn" id="txp-open-main" title="Open the lesson summaries as the main window">⛶</button>
+		</div>
+	</div>` : '';
+
+		const greeting = txp
+			? `<p dir="rtl">היי! אני <strong>TXP Copilot</strong>, העוזר של הקורס. אני יודע מה כבר למדנו בשיעורים ומה עוד לא, ואני יכול לחפש בסיכומי השיעורים.</p>
+				<p dir="rtl">אפשר לשאול על הקוד, על החיווט, או על כל נושא מהסיכומים. הלוח הנוכחי: <strong>${board.name}</strong>.</p>`
+			: `<p>Hello! I am your <strong>Arduino Copilot</strong>, tuned for physical computing and embedded microcontrollers on <strong>${board.name}</strong>.</p>
+				<p>Select a quick action below or ask a question about your sketch!</p>`;
+
+		const txpChips = txp ? `
+		<button class="action-chip txp-chip" data-action="מה כבר למדנו בקורס, ומה עוד לא?">🎓 מה למדנו?</button>
+		<button class="action-chip txp-chip" data-action="תסביר לי את הקוד שלי, שורה אחרי שורה, במילים של הקורס">🧭 תסביר את הקוד</button>` : '';
 
 		return `<!DOCTYPE html>
 <html lang="en">
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
-	<title>Arduino Copilot</title>
+	<title>${assistantName}</title>
 	<style>${inlineCss}</style>
 </head>
-<body>
+<body class="${txp ? 'txp-mode' : ''}">${txpBanner}
 	<div class="board-banner">
 		<div class="board-info">
 			<span class="board-chip" id="active-board-chip" title="Click to switch or select target board">${board.name}</span>
@@ -451,15 +554,14 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 
 	<div class="messages-container" id="messages">
 		<div class="message-row assistant">
-			<div class="message-sender"><span>Arduino Copilot</span></div>
+			<div class="message-sender"><span>${assistantName}</span></div>
 			<div class="message-bubble">
-				<p>Hello! I am your <strong>Arduino Copilot</strong>, tuned for physical computing and embedded microcontrollers on <strong>${board.name}</strong>.</p>
-				<p>Select a quick action below or ask a question about your sketch!</p>
+				${greeting}
 			</div>
 		</div>
 	</div>
 
-	<div class="chips-bar">
+	<div class="chips-bar">${txpChips}
 		<button class="action-chip" data-action="Verify & Compile">⚡ Verify & Compile</button>
 		<button class="action-chip" data-action="Fix Errors">🛠️ Fix Errors</button>
 		<button class="action-chip" data-action="Check Pinout">📌 Check Pinout</button>
@@ -469,7 +571,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 
 	<div class="input-container">
 		<div class="input-box-wrapper">
-			<textarea id="chat-input" rows="1" placeholder="Ask Arduino Copilot... (Enter to send)"></textarea>
+			<textarea id="chat-input" rows="1" placeholder="${txp ? 'שאלו את TXP Copilot… (Enter לשליחה)' : 'Ask Arduino Copilot... (Enter to send)'}" dir="auto"></textarea>
 			<button class="send-btn" id="send-btn" title="Send">➤</button>
 		</div>
 	</div>
@@ -499,4 +601,22 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 </body>
 </html>`;
 	}
+}
+
+function describeCourse(snapshot: TxpCourseSnapshot): string {
+	const name = snapshot.meta.courseName || 'TXP';
+	const parts = [name];
+	if (snapshot.meta.lessonsCovered) {
+		parts.push(snapshot.meta.lessonsTotal ? `lessons 1–${snapshot.meta.lessonsCovered} of ${snapshot.meta.lessonsTotal}` : `up to lesson ${snapshot.meta.lessonsCovered}`);
+	} else if (!snapshot.courseText) {
+		parts.push(snapshot.lastError ? 'offline' : 'loading…');
+	}
+	if (snapshot.meta.updated) {
+		parts.push(`updated ${snapshot.meta.updated}`);
+	}
+	return parts.join(' · ');
+}
+
+function escapeHtml(s: string): string {
+	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }

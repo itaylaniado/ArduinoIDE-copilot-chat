@@ -2159,6 +2159,36 @@
 				"category": "Arduino Copilot"
 			},
 			{
+				"command": "txp.openSummaries",
+				"title": "Open Lesson Summaries",
+				"category": "TXP"
+			},
+			{
+				"command": "txp.openSummariesSplit",
+				"title": "Open Lesson Summaries Beside the Code",
+				"category": "TXP"
+			},
+			{
+				"command": "txp.openSummariesMain",
+				"title": "Open Lesson Summaries as Main Window",
+				"category": "TXP"
+			},
+			{
+				"command": "txp.openLesson",
+				"title": "Open Lesson Summary…",
+				"category": "TXP"
+			},
+			{
+				"command": "txp.refreshCourse",
+				"title": "Update Course Info Now",
+				"category": "TXP"
+			},
+			{
+				"command": "txp.askAboutSelection",
+				"title": "Explain Selected Code (Course Words)",
+				"category": "TXP"
+			},
+			{
 				"command": "github.copilot.chat.triggerPermissiveSignIn",
 				"title": "%github.copilot.command.triggerPermissiveSignIn%"
 			},
@@ -2934,6 +2964,42 @@
 						"type": "string",
 						"default": "arduino:avr:uno",
 						"description": "Default board FQBN (e.g. arduino:avr:uno, esp32:esp32:esp32, rp2040:rp2040:rpipico)."
+					},
+					"arduino.copilot.txp.enabled": {
+						"type": "boolean",
+						"default": true,
+						"description": "TXP course mode: the assistant knows what students learned so far (from the course context file), answers in the course style, and can search and open the lesson summaries."
+					},
+					"arduino.copilot.txp.siteUrl": {
+						"type": "string",
+						"default": "https://txpclass.com/",
+						"description": "TXP course site that hosts the lesson summaries."
+					},
+					"arduino.copilot.txp.courseContextUrl": {
+						"type": "string",
+						"default": "",
+						"description": "URL of the course context file the assistant reads. Leave blank to use course.txt on the course site."
+					},
+					"arduino.copilot.txp.refreshHours": {
+						"type": "number",
+						"default": 12,
+						"minimum": 1,
+						"description": "How often (in hours) to check the course site for an updated course context and lesson list."
+					},
+					"arduino.copilot.txp.summariesOpenMode": {
+						"type": "string",
+						"enum": [
+							"remember",
+							"split",
+							"main"
+						],
+						"enumDescriptions": [
+							"Open the way it was last opened",
+							"Beside the code (split view)",
+							"As the main window"
+						],
+						"default": "remember",
+						"description": "Where the lesson summaries open."
 					},
 					"arduino.copilot.apiBaseUrl": {
 						"type": "string",
@@ -4891,6 +4957,11 @@
 					"command": "github.copilot.chat.copilotCLI.addSelection",
 					"group": "copilot",
 					"when": "github.copilot.chat.copilotCLI.hasSession && editorHasSelection && !inOutput && resourceScheme != 'vscode-webview' && resourceScheme != 'webview-panel'"
+				},
+				{
+					"command": "txp.askAboutSelection",
+					"when": "editorHasSelection && config.arduino.copilot.txp.enabled",
+					"group": "txp@1"
 				}
 			],
 			"chat/editor/inlineGutter": [
@@ -5334,6 +5405,30 @@
 				{
 					"command": "github.copilot.sessions.initializeRepository",
 					"when": "false"
+				},
+				{
+					"command": "txp.openSummaries",
+					"when": "config.arduino.copilot.txp.enabled"
+				},
+				{
+					"command": "txp.openSummariesSplit",
+					"when": "config.arduino.copilot.txp.enabled"
+				},
+				{
+					"command": "txp.openSummariesMain",
+					"when": "config.arduino.copilot.txp.enabled"
+				},
+				{
+					"command": "txp.openLesson",
+					"when": "config.arduino.copilot.txp.enabled"
+				},
+				{
+					"command": "txp.refreshCourse",
+					"when": "config.arduino.copilot.txp.enabled"
+				},
+				{
+					"command": "txp.askAboutSelection",
+					"when": "config.arduino.copilot.txp.enabled"
 				}
 			],
 			"view/title": [
@@ -5839,7 +5934,7 @@
 				{
 					"type": "webview",
 					"id": "arduinoCopilot.chatView",
-					"name": "Arduino Copilot Chat"
+					"name": "TXP Copilot"
 				}
 			],
 			"copilot-chat": [
@@ -5863,7 +5958,7 @@
 			"activitybar": [
 				{
 					"id": "arduino-copilot",
-					"title": "Arduino Copilot",
+					"title": "TXP Copilot",
 					"icon": "assets/copilot.png"
 				},
 				{

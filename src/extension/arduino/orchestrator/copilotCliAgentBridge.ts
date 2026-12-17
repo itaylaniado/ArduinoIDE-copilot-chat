@@ -10,9 +10,14 @@ import { IArduinoCliService } from '../services/arduinoCliService';
 import { IBoardContextService } from '../services/boardContextService';
 import { ISketchService } from '../services/sketchService';
 import { ISerialTelemetryService } from '../services/serialTelemetryService';
-import { ICopilotApiService, CopilotApiService, ChatMessageParam, EDIT_SKETCH_FILE_TOOL, SET_ACTIVE_BOARD_TOOL } from '../services/copilotApiService';
+import { ICopilotApiService, CopilotApiService, ChatMessageParam, EDIT_SKETCH_FILE_TOOL, SET_ACTIVE_BOARD_TOOL, ToolCallResult } from '../services/copilotApiService';
 import { ISkillsService, SkillsService } from '../services/skillsService';
 import { ArduinoToolsRegistry } from '../tools';
+import { ITxpCourseService } from '../txp/txpCourseService';
+import { TXP_TOOLS, buildTxpSystemPrompt, executeTxpTool } from '../txp/txpAssistant';
+
+/** Max model round-trips per user message when the model calls information tools. */
+const MAX_TOOL_ROUNDS = 4;
 
 export interface FileEditNotification {
 	messageId: string;
@@ -52,7 +57,8 @@ export class CopilotCliAgentBridge extends Disposable {
 		private readonly sketchService: ISketchService,
 		private readonly serialTelemetryService: ISerialTelemetryService,
 		private readonly copilotApiService: ICopilotApiService = new CopilotApiService(),
-		private readonly skillsService: ISkillsService = new SkillsService(sketchService)
+		private readonly skillsService: ISkillsService = new SkillsService(sketchService),
+		private readonly txpCourseService?: ITxpCourseService
 	) {
 		super();
 		this._toolsRegistry = new ArduinoToolsRegistry(
@@ -79,9 +85,11 @@ export class CopilotCliAgentBridge extends Disposable {
 		const sketchFolder = this.sketchService.getActiveSketchFolder();
 		const tabs = await this.sketchService.getSketchTabs();
 
-		let prompt = `You are Arduino Copilot, an expert AI assistant embedded in Arduino IDE.\n` +
-			`You assist developers with physical computing, microcontrollers, embedded C++, circuit wiring, and debugging.\n\n` +
-			`### Active Target Hardware:\n` +
+		const txpPrompt = this.txpCourseService ? await buildTxpSystemPrompt(this.txpCourseService) : undefined;
+
+		let prompt = txpPrompt ?? (`You are Arduino Copilot, an expert AI assistant embedded in Arduino IDE.\n` +
+			`You assist developers with physical computing, microcontrollers, embedded C++, circuit wiring, and debugging.\n\n`);
+		prompt += `### Active Target Hardware:\n` +
 			`- Board: ${board.name} (FQBN: \`${board.fqbn}\`)\n` +
 			`- Architecture: ${board.architecture} (${board.clockSpeedMhz} MHz)\n` +
 			`- Logic Level: ${board.voltage}V\n` +
@@ -106,12 +114,20 @@ export class CopilotCliAgentBridge extends Disposable {
 			}
 		}
 
-		prompt += `### Guidelines:\n` +
-			`1. Write idiomatic, memory-efficient Arduino C++.\n` +
-			`2. For AVR boards (e.g. Uno, Nano, Mega), preserve SRAM by using the F() macro: Serial.print(F("text")).\n` +
-			`3. Avoid blocking delay() calls in loops; use non-blocking millis() timing whenever responsive behavior is needed.\n` +
-			`4. Always observe board logic levels (e.g. 3.3V vs 5V) and warn if external components require level shifters or pull-ups.\n` +
-			`5. You have access to Arduino tools (arduino_compile, arduino_fix_compile_errors, arduino_upload, arduino_library_manager, arduino_pinout_checker, arduino_crash_decoder, arduino_circuit_diagram).\n\n`;
+		if (txpPrompt) {
+			// Student mode: the course context decides which constructs are allowed (e.g. no millis() before it is taught).
+			prompt += `### Guidelines:\n` +
+				`1. Stay inside what the student already learned (see the course context). Readable code beats clever code.\n` +
+				`2. Always observe board logic levels and say which pin every part goes to.\n` +
+				`3. You have access to Arduino tools (arduino_compile, arduino_fix_compile_errors, arduino_upload, arduino_library_manager, arduino_pinout_checker, arduino_crash_decoder, arduino_circuit_diagram) and to the course summaries (search_course_summaries, open_course_summary).\n\n`;
+		} else {
+			prompt += `### Guidelines:\n` +
+				`1. Write idiomatic, memory-efficient Arduino C++.\n` +
+				`2. For AVR boards (e.g. Uno, Nano, Mega), preserve SRAM by using the F() macro: Serial.print(F("text")).\n` +
+				`3. Avoid blocking delay() calls in loops; use non-blocking millis() timing whenever responsive behavior is needed.\n` +
+				`4. Always observe board logic levels (e.g. 3.3V vs 5V) and warn if external components require level shifters or pull-ups.\n` +
+				`5. You have access to Arduino tools (arduino_compile, arduino_fix_compile_errors, arduino_upload, arduino_library_manager, arduino_pinout_checker, arduino_crash_decoder, arduino_circuit_diagram).\n\n`;
+		}
 
 		const skillsPrompt = await this.skillsService.buildSkillsPrompt();
 		if (skillsPrompt) {
@@ -504,81 +520,53 @@ export class CopilotCliAgentBridge extends Disposable {
 
 			let fullResponse = '';
 			const activeModel = this.copilotApiService.getSelectedModel();
-			const compRes = await this.copilotApiService.streamChatWithTools(
-				messages,
-				(chunk) => {
-					fullResponse += chunk;
-					this.streamChunk(messageId, chunk);
-				},
-				[EDIT_SKETCH_FILE_TOOL, SET_ACTIVE_BOARD_TOOL],
-				activeModel
-			);
+			const txpEnabled = !!this.txpCourseService?.isEnabled();
+			const tools = [EDIT_SKETCH_FILE_TOOL, SET_ACTIVE_BOARD_TOOL, ...(txpEnabled ? TXP_TOOLS : [])];
 
-			if (compRes.toolCalls && compRes.toolCalls.length > 0) {
+			// Tool loop: information tools (course summaries) feed their results back to the model,
+			// action tools (edit file, set board) finish the turn as before.
+			for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+				let roundText = '';
+				const compRes = await this.copilotApiService.streamChatWithTools(
+					messages,
+					(chunk) => {
+						roundText += chunk;
+						fullResponse += chunk;
+						this.streamChunk(messageId, chunk);
+					},
+					// On the last round offer no tools so the model has to answer in text
+					round < MAX_TOOL_ROUNDS - 1 ? tools : undefined,
+					activeModel
+				);
+
+				if (!compRes.toolCalls || compRes.toolCalls.length === 0) {
+					break;
+				}
+
+				const toolResults: ChatMessageParam[] = [];
+				let needsFollowUp = false;
 				for (const tc of compRes.toolCalls) {
-					if (tc.function.name === 'edit_sketch_file') {
-						try {
-							const args = JSON.parse(tc.function.arguments);
-							this._onDidUpdateToolStatus.fire({
-								messageId,
-								toolName: 'arduino_edit_sketch',
-								status: 'running',
-								result: `Editing ${args.filename}...`
-							});
-
-							const editResult = await this.sketchService.applyFileEdit(args.filename, args.updatedContent);
-							if (editResult.success) {
-								this._onDidUpdateToolStatus.fire({
-									messageId,
-									toolName: 'arduino_edit_sketch',
-									status: 'done',
-									result: `Applied: ${args.explanation}`
-								});
-
-								this._onDidEditFile.fire({
-									messageId,
-									filename: editResult.filename,
-									previousContent: editResult.originalContent,
-									explanation: args.explanation
-								});
-
-								const editNotice = `\n\n✓ **Applied changes to \`${editResult.filename}\`**: ${args.explanation}\n`;
-								if (!fullResponse.includes(args.explanation)) {
-									fullResponse += editNotice;
-									this.streamChunk(messageId, editNotice);
-								}
-							} else {
-								this._onDidUpdateToolStatus.fire({
-									messageId,
-									toolName: 'arduino_edit_sketch',
-									status: 'error',
-									result: editResult.error
-								});
-							}
-						} catch (e) {
-							console.error('[CopilotCliAgentBridge] Failed to process tool call in general conversation:', e);
-						}
-					} else if (tc.function.name === 'set_active_board') {
-						try {
-							const args = JSON.parse(tc.function.arguments);
-							const target = args.board;
-							const resolved = this.boardContextService.resolveFqbn(target) || target;
-							this.boardContextService.setActiveBoard(resolved);
-							const board = this.boardContextService.getActiveBoard();
-							this._onDidUpdateToolStatus.fire({
-								messageId,
-								toolName: 'arduino_set_board',
-								status: 'done',
-								result: `Board set to ${board.name}`
-							});
-
-							const setNotice = `\n\n✓ **Switched active target board to ${board.name}** (\`${board.fqbn}\`)\n`;
-							fullResponse += setNotice;
-							this.streamChunk(messageId, setNotice);
-						} catch (e) {
-							console.error('[CopilotCliAgentBridge] Failed to execute set_active_board tool:', e);
-						}
+					const txpResult = txpEnabled && this.txpCourseService
+						? await this.runTxpTool(this.txpCourseService, tc.function.name, tc.function.arguments, messageId)
+						: undefined;
+					if (txpResult !== undefined) {
+						needsFollowUp = true;
+						toolResults.push({ role: 'tool', tool_call_id: tc.id, content: txpResult });
+						continue;
 					}
+					const before = fullResponse.length;
+					fullResponse = await this.handleSketchToolCall(tc, messageId, fullResponse);
+					toolResults.push({ role: 'tool', tool_call_id: tc.id, content: fullResponse.slice(before).trim() || 'Done.' });
+				}
+
+				if (!needsFollowUp) {
+					break;
+				}
+				messages.push({ role: 'assistant', content: roundText || null, tool_calls: compRes.toolCalls });
+				messages.push(...toolResults);
+				if (roundText && !roundText.endsWith('\n')) {
+					fullResponse += '\n\n';
+					this.streamChunk(messageId, '\n\n');
 				}
 			}
 
@@ -593,6 +581,96 @@ export class CopilotCliAgentBridge extends Disposable {
 			this.streamChunk(messageId, response);
 			this.recordAssistantMessage(messageId, response);
 			return response;
+		}
+	}
+
+	/**
+	 * Handle the sketch/board action tools. Returns the response text with any notice appended.
+	 */
+	private async handleSketchToolCall(tc: ToolCallResult, messageId: string, fullResponse: string): Promise<string> {
+		if (tc.function.name === 'edit_sketch_file') {
+			try {
+				const args = JSON.parse(tc.function.arguments);
+				this._onDidUpdateToolStatus.fire({
+					messageId,
+					toolName: 'arduino_edit_sketch',
+					status: 'running',
+					result: `Editing ${args.filename}...`
+				});
+
+				const editResult = await this.sketchService.applyFileEdit(args.filename, args.updatedContent);
+				if (editResult.success) {
+					this._onDidUpdateToolStatus.fire({
+						messageId,
+						toolName: 'arduino_edit_sketch',
+						status: 'done',
+						result: `Applied: ${args.explanation}`
+					});
+
+					this._onDidEditFile.fire({
+						messageId,
+						filename: editResult.filename,
+						previousContent: editResult.originalContent,
+						explanation: args.explanation
+					});
+
+					const editNotice = `\n\n✓ **Applied changes to \`${editResult.filename}\`**: ${args.explanation}\n`;
+					if (!fullResponse.includes(args.explanation)) {
+						fullResponse += editNotice;
+						this.streamChunk(messageId, editNotice);
+					}
+				} else {
+					this._onDidUpdateToolStatus.fire({
+						messageId,
+						toolName: 'arduino_edit_sketch',
+						status: 'error',
+						result: editResult.error
+					});
+				}
+			} catch (e) {
+				console.error('[CopilotCliAgentBridge] Failed to process tool call in general conversation:', e);
+			}
+		} else if (tc.function.name === 'set_active_board') {
+			try {
+				const args = JSON.parse(tc.function.arguments);
+				const target = args.board;
+				const resolved = this.boardContextService.resolveFqbn(target) || target;
+				this.boardContextService.setActiveBoard(resolved);
+				const board = this.boardContextService.getActiveBoard();
+				this._onDidUpdateToolStatus.fire({
+					messageId,
+					toolName: 'arduino_set_board',
+					status: 'done',
+					result: `Board set to ${board.name}`
+				});
+
+				const setNotice = `\n\n✓ **Switched active target board to ${board.name}** (\`${board.fqbn}\`)\n`;
+				fullResponse += setNotice;
+				this.streamChunk(messageId, setNotice);
+			} catch (e) {
+				console.error('[CopilotCliAgentBridge] Failed to execute set_active_board tool:', e);
+			}
+		}
+
+		return fullResponse;
+	}
+
+	private async runTxpTool(course: ITxpCourseService, name: string, args: string, messageId: string): Promise<string | undefined> {
+		const isSearch = name === 'search_course_summaries';
+		const isOpen = name === 'open_course_summary';
+		if (!isSearch && !isOpen) {
+			return undefined;
+		}
+		const toolName = isSearch ? 'txp_summaries' : 'txp_open_lesson';
+		this._onDidUpdateToolStatus.fire({ messageId, toolName, status: 'running', result: isSearch ? 'Searching the lesson summaries…' : 'Opening the lesson…' });
+		try {
+			const result = await executeTxpTool(course, name, args);
+			this._onDidUpdateToolStatus.fire({ messageId, toolName, status: 'done', result: isSearch ? 'Searched the lesson summaries' : 'Opened the lesson summary' });
+			return result;
+		} catch (e) {
+			const msg = e instanceof Error ? e.message : String(e);
+			this._onDidUpdateToolStatus.fire({ messageId, toolName, status: 'error', result: msg });
+			return `Error: ${msg}`;
 		}
 	}
 

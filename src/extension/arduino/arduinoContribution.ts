@@ -14,6 +14,9 @@ import { ISerialTelemetryService, SerialTelemetryService } from './services/seri
 import { ArduinoChatViewProvider } from './webview/arduinoChatViewProvider';
 import { IVSCodeExtensionContext } from '../../platform/extContext/common/extensionContext';
 import { GitHubDeviceFlowAuth } from './auth/githubDeviceFlowAuth';
+import { ITxpCourseService } from './txp/txpCourseService';
+import { TxpSummariesPanel } from './txp/txpSummariesPanel';
+import { TXP_OPEN_SUMMARIES_COMMAND, TxpOpenSummariesArgs } from './txp/txpAssistant';
 
 export class ArduinoContribution extends Disposable implements IExtensionContribution {
 	readonly id = 'arduinoContribution';
@@ -24,7 +27,8 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 		@IBoardContextService private readonly boardContextService: IBoardContextService,
 		@ISketchService private readonly sketchService: ISketchService,
 		@ISerialTelemetryService private readonly serialTelemetryService: ISerialTelemetryService,
-		@IVSCodeExtensionContext private readonly extensionContext: IVSCodeExtensionContext
+		@IVSCodeExtensionContext private readonly extensionContext: IVSCodeExtensionContext,
+		@ITxpCourseService private readonly txpCourseService: ITxpCourseService
 	) {
 		super();
 		this.registerViewsAndCommands();
@@ -48,6 +52,8 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 				{ webviewOptions: { retainContextWhenHidden: true } }
 			)
 		);
+
+		this.registerTxpCommands(chatProvider);
 
 		// Register Arduino Copilot Commands
 		this._register(
@@ -148,5 +154,73 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 				}
 			})
 		);
+	}
+	/**
+	 * TXP course commands: lesson summaries viewer (split / main) and the weekly course context.
+	 */
+	private registerTxpCommands(chatProvider: ArduinoChatViewProvider): void {
+		const course = this.txpCourseService;
+		const summaries = this._register(new TxpSummariesPanel(
+			course,
+			this.extensionContext?.globalState,
+			prompt => chatProvider.askAssistant(prompt)
+		));
+
+		const ensureEnabled = (): boolean => {
+			if (!course.isEnabled()) {
+				vscode.window.showInformationMessage('TXP course mode is off. Turn on "arduino.copilot.txp.enabled" in Settings.');
+				return false;
+			}
+			return true;
+		};
+
+		this._register(vscode.commands.registerCommand(TXP_OPEN_SUMMARIES_COMMAND, async (args?: TxpOpenSummariesArgs) => {
+			if (ensureEnabled()) {
+				await summaries.open(args ?? {});
+			}
+		}));
+		this._register(vscode.commands.registerCommand('txp.openSummariesSplit', async () => {
+			if (ensureEnabled()) {
+				await summaries.open({ mode: 'split' });
+			}
+		}));
+		this._register(vscode.commands.registerCommand('txp.openSummariesMain', async () => {
+			if (ensureEnabled()) {
+				await summaries.open({ mode: 'main' });
+			}
+		}));
+		this._register(vscode.commands.registerCommand('txp.openLesson', async () => {
+			if (!ensureEnabled()) {
+				return;
+			}
+			const lessons = await course.getLessons();
+			const pick = await vscode.window.showQuickPick(
+				lessons.map(l => ({ label: `שיעור ${l.n}`, description: l.title, lesson: l.n })),
+				{ placeHolder: 'Which lesson summary to open?' }
+			);
+			if (pick) {
+				await summaries.open({ lesson: pick.lesson });
+			}
+		}));
+		this._register(vscode.commands.registerCommand('txp.refreshCourse', async () => {
+			if (!ensureEnabled()) {
+				return;
+			}
+			const snapshot = await course.refresh(true);
+			if (snapshot.lastError) {
+				vscode.window.showWarningMessage(`Could not update the TXP course info: ${snapshot.lastError}`);
+			} else {
+				const m = snapshot.meta;
+				vscode.window.showInformationMessage(`TXP course info updated${m.updated ? ` (${m.updated})` : ''}${m.lessonsCovered ? `: lessons 1–${m.lessonsCovered}` : ''}.`);
+			}
+		}));
+		this._register(vscode.commands.registerCommand('txp.askAboutSelection', async () => {
+			const editor = vscode.window.activeTextEditor;
+			const selection = editor?.document.getText(editor.selection).trim();
+			const prompt = selection
+				? `תסביר לי את הקטע הזה מהקוד שלי, במילים של הקורס:\n\`\`\`cpp\n${selection}\n\`\`\``
+				: 'תסביר לי את הקוד שלי, שורה אחרי שורה, במילים של הקורס';
+			await chatProvider.askAssistant(prompt);
+		}));
 	}
 }
