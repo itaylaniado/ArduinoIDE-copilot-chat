@@ -3013,8 +3013,8 @@
 					},
 					"arduino.copilot.model": {
 						"type": "string",
-						"default": "gpt-4o",
-						"description": "Active AI Model for Arduino Copilot (e.g. gpt-4o, claude-3.5-sonnet, o1-mini)."
+						"default": "auto",
+						"description": "Chat model for Arduino Copilot. \"auto\" lets Copilot pick the best available model; otherwise a model id from the picker."
 					},
 					"arduino.copilot.customSkillsPath": {
 						"type": "string",

@@ -67,7 +67,8 @@
 
 	let isCurrentlySignedIn = authBtn ? authBtn.classList.contains('signed-in') : false;
 	let currentAvailableModels = [];
-	let currentSelectedModel = 'gpt-4o';
+	let currentSelectedModel = 'auto';
+	let lastResolvedModel = '';
 	let currentSkills = [];
 
 	if (authBtn) {
@@ -86,6 +87,7 @@
 			e.stopPropagation();
 			const isOpen = modelDropdownMenu.classList.toggle('open');
 			if (isOpen) {
+				positionModelMenu();
 				vscode.postMessage({ command: 'getModels' });
 			}
 		});
@@ -96,6 +98,22 @@
 			}
 		});
 	}
+
+	/** Keep the model menu inside the window (the sidebar can be narrow and short). */
+	function positionModelMenu() {
+		if (!modelSelectorBtn || !modelDropdownMenu || !modelDropdownMenu.classList.contains('open')) {
+			return;
+		}
+		const margin = 8;
+		const chip = modelSelectorBtn.getBoundingClientRect();
+		const width = Math.min(modelDropdownMenu.offsetWidth, window.innerWidth - 2 * margin);
+		const left = Math.max(margin, Math.min(chip.left, window.innerWidth - width - margin));
+		const top = chip.bottom + 4;
+		modelDropdownMenu.style.left = left + 'px';
+		modelDropdownMenu.style.top = top + 'px';
+		modelDropdownMenu.style.maxHeight = Math.max(120, window.innerHeight - top - margin) + 'px';
+	}
+	window.addEventListener('resize', positionModelMenu);
 
 	// Skills Modal Toggle
 	if (skillsBtn && skillsModalBackdrop) {
@@ -453,7 +471,12 @@
 			}
 			case 'updateModels': {
 				currentAvailableModels = message.models || [];
-				currentSelectedModel = message.selectedModel || 'gpt-4o';
+				currentSelectedModel = message.selectedModel || 'auto';
+				renderModelPicker(currentAvailableModels, currentSelectedModel);
+				break;
+			}
+			case 'resolvedModel': {
+				lastResolvedModel = message.model || '';
 				renderModelPicker(currentAvailableModels, currentSelectedModel);
 				break;
 			}
@@ -485,21 +508,38 @@
 	});
 
 	function renderModelPicker(models, selected) {
+		const found = models.find(m => m.id === selected);
+		const selectedName = found ? found.name : (selected === 'auto' ? 'Auto' : selected);
 		if (activeModelName) {
-			const found = models.find(m => m.id === selected);
-			activeModelName.textContent = found ? found.name : selected;
+			activeModelName.textContent = selectedName;
+		}
+		if (modelSelectorBtn) {
+			modelSelectorBtn.title = selected === 'auto' && lastResolvedModel
+				? `Auto: last reply used ${lastResolvedModel}. Click to switch model.`
+				: 'Click to switch AI model';
 		}
 
-		if (!modelDropdownMenu) { return; }
+		if (!modelDropdownMenu) {
+			return;
+		}
 		modelDropdownMenu.innerHTML = '';
 
-		models.forEach(model => {
+		models.forEach((model, index) => {
 			const item = document.createElement('div');
-			item.className = 'model-dropdown-item' + (model.id === selected ? ' active' : '');
-			item.innerHTML = `
-				<span>${escapeHtml(model.name)}</span>
-				<span class="model-vendor">${escapeHtml(model.vendor || '')}</span>
-			`;
+			item.className = 'model-dropdown-item' + (model.id === selected ? ' active' : '') + (model.id === 'auto' ? ' auto' : '');
+			const name = document.createElement('span');
+			name.className = 'model-name';
+			name.textContent = model.name + (model.isPreview ? ' (Preview)' : '');
+			const meta = document.createElement('span');
+			meta.className = 'model-vendor';
+			meta.textContent = model.id === 'auto'
+				? (lastResolvedModel && selected === 'auto' ? 'using ' + lastResolvedModel : (model.vendor || ''))
+				: [model.vendor, typeof model.multiplier === 'number' ? model.multiplier + 'x' : ''].filter(Boolean).join(' · ');
+			item.appendChild(name);
+			item.appendChild(meta);
+			if (model.id === 'auto' && index < models.length - 1) {
+				item.classList.add('separated');
+			}
 			item.addEventListener('click', () => {
 				modelDropdownMenu.classList.remove('open');
 				vscode.postMessage({
@@ -510,6 +550,7 @@
 			});
 			modelDropdownMenu.appendChild(item);
 		});
+		positionModelMenu();
 	}
 
 	function renderSkillsList(skills) {

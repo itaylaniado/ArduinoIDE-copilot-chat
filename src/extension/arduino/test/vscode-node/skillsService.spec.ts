@@ -118,10 +118,7 @@ Always set enable pin LOW before pulse train...
 	});
 
 	it('Validates Copilot model fallbacks and endpoint resolution', () => {
-		assert.ok(FALLBACK_COPILOT_MODELS.length >= 4);
-		assert.ok(FALLBACK_COPILOT_MODELS.some(m => m.id === 'gpt-4o'));
-		assert.ok(FALLBACK_COPILOT_MODELS.some(m => m.id === 'claude-3.5-sonnet'));
-		assert.ok(FALLBACK_COPILOT_MODELS.some(m => m.id === 'o1-mini'));
+		assert.strictEqual(FALLBACK_COPILOT_MODELS[0].id, 'auto');
 
 		const apiService = new CopilotApiService();
 		const defaultUrl = apiService.getApiBaseUrl();

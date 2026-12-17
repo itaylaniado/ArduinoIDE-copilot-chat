@@ -10,6 +10,19 @@ import { createServiceIdentifier } from '../../../../util/common/services';
 import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 import { GitHubDeviceFlowAuth } from '../../auth/vscode-node/githubDeviceFlowAuth';
 import { CancellationError } from '../../../../util/vs/base/common/errors';
+import { AUTO_MODEL_ID, CopilotModelInfo, FALLBACK_COPILOT_MODELS, parseChatModels, pickAutoModel, withAutoModel } from '../common/copilotModels';
+
+interface AutoModeSession {
+	readonly available_models: readonly string[];
+	readonly session_token: string;
+	readonly expires_at: number;
+}
+
+const EDITOR_HEADERS = {
+	'User-Agent': 'GitHubCopilotChat/0.44.0',
+	'Editor-Version': 'vscode/1.95.0',
+	'Editor-Plugin-Version': 'copilot-chat/0.44.0',
+} as const;
 
 import { CancellationToken } from '../../../../util/vs/base/common/cancellation';
 
@@ -59,20 +72,7 @@ export interface ChatCompletionResponse {
 	toolCalls?: ToolCallResult[];
 }
 
-export interface CopilotModelInfo {
-	id: string;
-	name: string;
-	vendor?: string;
-	version?: string;
-	isDefault?: boolean;
-}
-
-export const FALLBACK_COPILOT_MODELS: CopilotModelInfo[] = [
-	{ id: 'gpt-4o', name: 'GPT-4o', vendor: 'OpenAI / Azure', isDefault: true },
-	{ id: 'claude-3.5-sonnet', name: 'Claude 3.5 Sonnet', vendor: 'Anthropic' },
-	{ id: 'o1-mini', name: 'o1-mini', vendor: 'OpenAI / Azure' },
-	{ id: 'gpt-4o-mini', name: 'GPT-4o mini', vendor: 'OpenAI / Azure' }
-];
+export { AUTO_MODEL_ID, CopilotModelInfo, FALLBACK_COPILOT_MODELS } from '../common/copilotModels';
 
 export const EDIT_SKETCH_FILE_TOOL: ToolDefinition = {
 	type: 'function',
@@ -133,6 +133,8 @@ export interface ICopilotApiService {
 	getAvailableModels(forceRefresh?: boolean): Promise<CopilotModelInfo[]>;
 	getSelectedModel(): string;
 	setSelectedModel(modelId: string): void;
+	/** The concrete model the last request used (differs from the selection when Auto is selected). */
+	readonly lastResolvedModel?: string;
 	getApiBaseUrl(tokenApiEndpoint?: string): string;
 	streamChat(
 		messages: ChatMessageParam[],
@@ -155,7 +157,10 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 
 	private _cachedTokenData: CopilotTokenData | undefined;
 	private _cachedModels: { models: CopilotModelInfo[]; timestamp: number } | undefined;
-	private _selectedModel: string = 'gpt-4o';
+	private _selectedModel: string = AUTO_MODEL_ID;
+	/** Chat models from the last successful /models fetch (without Auto). */
+	private _chatModels: CopilotModelInfo[] = [];
+	private _autoSession: AutoModeSession | undefined;
 
 	constructor() {
 		super();
@@ -198,7 +203,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 				return model.trim();
 			}
 		} catch { }
-		return this._selectedModel || 'gpt-4o';
+		return this._selectedModel || AUTO_MODEL_ID;
 	}
 
 	public setSelectedModel(modelId: string): void {
@@ -221,62 +226,74 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 
 		try {
 			const tokenInfo = await this.getCopilotToken();
-			const url = new URL('/models', tokenInfo.apiEndpoint);
-
-			const models = await new Promise<CopilotModelInfo[]>((resolve, reject) => {
-				const req = https.get(url.href, {
-					headers: {
-						'Authorization': `Bearer ${tokenInfo.token}`,
-						'User-Agent': 'GitHubCopilotChat/0.44.0',
-						'Editor-Version': 'vscode/1.95.0',
-						'Editor-Plugin-Version': 'copilot-chat/0.44.0',
-						'Accept': 'application/json'
-					}
-				}, (res) => {
-					let body = '';
-					res.on('data', c => body += c);
-					res.on('end', () => {
-						if (res.statusCode !== 200) {
-							return reject(new Error(`Models endpoint returned HTTP ${res.statusCode}`));
-						}
-						try {
-							const parsed = JSON.parse(body);
-							const list = Array.isArray(parsed.data) ? parsed.data : (Array.isArray(parsed) ? parsed : []);
-							const result: CopilotModelInfo[] = [];
-
-							for (const item of list) {
-								if (item.id) {
-									result.push({
-										id: item.id,
-										name: item.name || item.id,
-										vendor: item.vendor || (item.id.includes('claude') ? 'Anthropic' : 'OpenAI'),
-										version: item.version,
-										isDefault: item.id === 'gpt-4o'
-									});
-								}
-							}
-
-							if (result.length > 0) {
-								resolve(result);
-							} else {
-								resolve(FALLBACK_COPILOT_MODELS);
-							}
-						} catch (err: unknown) {
-							reject(err);
-						}
-					});
-				});
-
-				req.on('error', reject);
+			const body = await requestJson('GET', new URL('/models', tokenInfo.apiEndpoint), {
+				...EDITOR_HEADERS,
+				'Authorization': `Bearer ${tokenInfo.token}`,
+				'Accept': 'application/json',
 			});
-
+			const chatModels = parseChatModels(body);
+			if (chatModels.length === 0) {
+				return [...FALLBACK_COPILOT_MODELS];
+			}
+			this._chatModels = chatModels;
+			const models = withAutoModel(chatModels);
 			this._cachedModels = { models, timestamp: now };
 			return models;
 		} catch (err) {
-			console.warn('[CopilotApiService] Could not fetch models from Copilot API, using standard fallback models:', err);
-			return FALLBACK_COPILOT_MODELS;
+			console.warn('[CopilotApiService] Could not fetch models from Copilot API, offering Auto only:', err);
+			return [...FALLBACK_COPILOT_MODELS];
 		}
 	}
+
+	/**
+	 * Resolve "Auto" the way VS Code Copilot does: ask `/models/session` for a session token and the
+	 * server's ranked models, then send requests with that token and the first usable model.
+	 */
+	private async resolveModel(tokenInfo: { token: string; apiEndpoint: string }, model: string): Promise<{ model: string; headers: Record<string, string> }> {
+		if (this._chatModels.length === 0) {
+			await this.getAvailableModels();
+		}
+		if (model !== AUTO_MODEL_ID) {
+			// A saved model this client cannot call (not in the usable list) falls back to Auto.
+			if (this._chatModels.length === 0 || this._chatModels.some(m => m.id === model)) {
+				return { model, headers: {} };
+			}
+			console.warn(`[CopilotApiService] Model "${model}" is not usable via /chat/completions here; using Auto instead.`);
+		}
+		try {
+			const nowSec = Date.now() / 1000;
+			if (!this._autoSession || this._autoSession.expires_at - nowSec < 5 * 60) {
+				const body = await requestJson('POST', new URL('/models/session', tokenInfo.apiEndpoint), {
+					...EDITOR_HEADERS,
+					'Authorization': `Bearer ${tokenInfo.token}`,
+					'Content-Type': 'application/json',
+					'X-GitHub-Api-Version': '2025-10-01',
+				}, { auto_mode: { model_hints: ['auto'] } });
+				const session = body as Partial<AutoModeSession> | undefined;
+				if (!session || typeof session.session_token !== 'string' || !Array.isArray(session.available_models)) {
+					throw new Error('Unexpected /models/session response');
+				}
+				this._autoSession = { available_models: session.available_models, session_token: session.session_token, expires_at: Number(session.expires_at) || nowSec + 30 * 60 };
+			}
+			const picked = pickAutoModel(this._autoSession.available_models, this._chatModels);
+			if (picked) {
+				return { model: picked, headers: { 'Copilot-Session-Token': this._autoSession.session_token } };
+			}
+		} catch (err) {
+			console.warn('[CopilotApiService] Auto mode session unavailable, using the default chat model:', err);
+		}
+		const fallback = pickAutoModel([], this._chatModels);
+		if (!fallback) {
+			throw new Error('No chat models are available for this account. Sign in again or pick a model in the header.');
+		}
+		return { model: fallback, headers: {} };
+	}
+
+	/** The concrete model the last request used (useful when Auto is selected). */
+	public get lastResolvedModel(): string | undefined {
+		return this._lastResolvedModel;
+	}
+	private _lastResolvedModel: string | undefined;
 
 	/**
 	 * Retrieve a valid, ephemeral GitHub Copilot API token.
@@ -338,16 +355,21 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 	): Promise<ChatCompletionResponse> {
 		const effectiveModel = model || this.getSelectedModel();
 		let tokenInfo = await this.getCopilotToken();
+		let resolved = await this.resolveModel(tokenInfo, effectiveModel);
+		this._lastResolvedModel = resolved.model;
 
 		try {
-			return await this.executeStreamChat(tokenInfo, messages, onChunk, tools, effectiveModel, token);
+			return await this.executeStreamChat(tokenInfo, messages, onChunk, tools, resolved.model, token, resolved.headers);
 		} catch (error: unknown) {
-			// If 401 Unauthorized, refresh token and retry once
+			// If 401 Unauthorized, refresh token (and Auto session) and retry once
 			const message = error instanceof Error ? error.message : undefined;
 			if (message && message.includes('HTTP 401')) {
 				console.warn('[CopilotApiService] Token expired or rejected (401). Refreshing token and retrying...');
 				tokenInfo = await this.getCopilotToken(true);
-				return await this.executeStreamChat(tokenInfo, messages, onChunk, tools, effectiveModel, token);
+				this._autoSession = undefined;
+				resolved = await this.resolveModel(tokenInfo, effectiveModel);
+				this._lastResolvedModel = resolved.model;
+				return await this.executeStreamChat(tokenInfo, messages, onChunk, tools, resolved.model, token, resolved.headers);
 			}
 			throw error;
 		}
@@ -359,7 +381,8 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		onChunk: (chunk: string) => void,
 		tools: readonly ToolDefinition[] | undefined,
 		model: string,
-		cancellationToken?: CancellationToken
+		cancellationToken?: CancellationToken,
+		extraHeaders: Record<string, string> = {}
 	): Promise<ChatCompletionResponse> {
 		const url = new URL('/chat/completions', tokenInfo.apiEndpoint);
 		const requestBody: { model: string; stream: boolean; messages: readonly ChatMessageParam[]; tools?: readonly ToolDefinition[] } = {
@@ -403,7 +426,8 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 					'Editor-Version': 'vscode/1.95.0',
 					'Editor-Plugin-Version': 'copilot-chat/0.44.0',
 					'Openai-Organization': 'github-copilot',
-					'Openai-Intent': 'conversation-panel'
+					'Openai-Intent': 'conversation-panel',
+					...extraHeaders
 				}
 			}, (res) => {
 				if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
@@ -565,4 +589,37 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			});
 		});
 	}
+}
+
+/**
+ * Minimal JSON request helper (GET/POST) for the Copilot API.
+ */
+function requestJson(method: 'GET' | 'POST', url: URL, headers: Record<string, string>, body?: unknown): Promise<unknown> {
+	const payload = body === undefined ? undefined : JSON.stringify(body);
+	return new Promise((resolve, reject) => {
+		const req = https.request(url, {
+			method,
+			headers: payload === undefined ? headers : { ...headers, 'Content-Length': Buffer.byteLength(payload) },
+		}, res => {
+			let text = '';
+			res.setEncoding('utf8');
+			res.on('data', chunk => text += chunk);
+			res.on('end', () => {
+				if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+					reject(new Error(`${url.pathname} returned HTTP ${res.statusCode}: ${text.slice(0, 300)}`));
+					return;
+				}
+				try {
+					resolve(JSON.parse(text));
+				} catch (err) {
+					reject(err);
+				}
+			});
+		});
+		req.on('error', reject);
+		if (payload !== undefined) {
+			req.write(payload);
+		}
+		req.end();
+	});
 }

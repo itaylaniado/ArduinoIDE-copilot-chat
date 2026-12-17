@@ -84,6 +84,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 
 		this._register(this._agentBridge.onDidFinishTurn(event => {
 			this._view?.webview.postMessage({ type: 'turnDone', messageId: event.messageId });
+			this._view?.webview.postMessage({ type: 'resolvedModel', model: this.copilotApiService.lastResolvedModel });
 		}));
 
 		this._register(this.serialSessionService.onDidReceiveLines(lines => {

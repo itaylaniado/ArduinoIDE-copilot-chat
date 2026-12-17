@@ -1073,3 +1073,45 @@ input:checked + .skill-slider:before {
 	padding: 3px 6px;
 	font-family: var(--vscode-editor-font-family);
 }
+
+/* ---------- Model picker: scrollable, fits the window ---------- */
+.model-dropdown-menu {
+	/* Fixed + positioned from JS so it never leaves the (often narrow) sidebar. */
+	position: fixed;
+	max-height: calc(100vh - 60px);
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	min-width: 230px;
+	max-width: calc(100vw - 16px);
+	background-color: var(--vscode-quickInput-background, var(--arduino-charcoal));
+	border-color: var(--vscode-widget-border, var(--arduino-border));
+}
+.model-dropdown-item {
+	gap: 12px;
+	flex-shrink: 0;
+}
+.model-dropdown-item .model-name {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.model-dropdown-item .model-vendor {
+	flex-shrink: 0;
+	font-size: 10px;
+	color: var(--vscode-descriptionForeground, #8c939d);
+}
+.model-dropdown-item.auto .model-name {
+	font-weight: 600;
+}
+.model-dropdown-item.separated {
+	margin-bottom: 4px;
+	position: relative;
+}
+.model-dropdown-item.separated::after {
+	content: '';
+	position: absolute;
+	left: 4px;
+	right: 4px;
+	bottom: -3px;
+	border-bottom: 1px solid var(--vscode-widget-border, var(--arduino-border));
+}
