@@ -49,5 +49,5 @@ export function activate(context: ExtensionContext): void {
 	const updater = new TxpUpdater(context);
 	context.subscriptions.push(instantiationService, instantiationService.createInstance(ArduinoContribution), updater);
 	context.subscriptions.push(instantiationService.invokeFunction(accessor => registerStatsCommand(accessor.get(IStatsService))));
-	updater.checkAfterStartup();
+	updater.checkAutomatically();
 }

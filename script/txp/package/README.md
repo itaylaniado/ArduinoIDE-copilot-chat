@@ -14,7 +14,7 @@ Each chat is saved in a `.txp` folder inside your sketch, and the last one opens
 
 ## Updates
 
-TXP Copilot checks txpclass.com once a day for a newer version and asks before installing it.
+TXP Copilot checks txpclass.com for a newer version when the IDE starts and every hour while it is open, and asks before installing it. If you choose "later", it asks again the next day.
 
 ## Usage statistics
 

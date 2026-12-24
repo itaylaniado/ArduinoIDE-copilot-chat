@@ -142,7 +142,7 @@ Turning TXP mode off brings back the general Arduino Copilot behaviour.
 ### Installation
 
 #### For students
-Quit Arduino IDE, paste one line, and open the IDE again. From version 1.1.0 it checks for a newer version once a day and asks before updating; the same line also updates. (Available once the contents of `.build/txp-release/` are uploaded to `txpclass.com/copilot/`.)
+Quit Arduino IDE, paste one line, and open the IDE again. From version 1.1.0 it checks for newer versions by itself and asks before updating; the same line also updates. (Available once the contents of `.build/txp-release/` are uploaded to `txpclass.com/copilot/`.)
 
 macOS, in **Terminal**:
 ```bash

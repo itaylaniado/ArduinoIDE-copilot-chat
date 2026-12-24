@@ -18,15 +18,23 @@ export const CHECK_FOR_UPDATES_COMMAND = 'txp.checkForUpdates';
 /** Fixed on purpose: a setting inside a sketch must not decide where code is installed from. */
 const RELEASE_URL = 'https://txpclass.com/copilot/';
 const PACKAGE = 'txp-copilot';
-const LAST_CHECK_KEY = 'txp.lastUpdateCheck';
-const CHECK_EVERY_MS = 20 * 60 * 60 * 1000;
+const POSTPONED_KEY = 'txp.postponedUpdate';
+const ASK_AGAIN_MS = 20 * 60 * 60 * 1000;
+/** The IDE often stays open for days. */
+const CHECK_EVERY_MS = 60 * 60 * 1000;
 /** Arduino IDE never shows a notification that arrives before its window is ready, it only counts it. */
 const STARTUP_DELAY_MS = 15_000;
+
+interface PostponedUpdate {
+	readonly version: string;
+	readonly at: number;
+}
 
 type Download = (url: string) => Promise<Buffer>;
 
 /**
- * Looks for a newer TXP Copilot once a day and installs it if the student agrees.
+ * Looks for a newer TXP Copilot at every start and every hour, and installs it if the student agrees.
+ * After "later" it does not ask about that version again until the next day.
  *
  * Arduino IDE unpacks ~/.arduinoIDE/plugins/txp-copilot.vsix only once, into deployedPlugins, and has no way
  * to update a plugin. So both the .vsix and the unpacked files are replaced here. The files are overwritten in
@@ -43,16 +51,21 @@ export class TxpUpdater extends Disposable {
 		this._register(vscode.commands.registerCommand(CHECK_FOR_UPDATES_COMMAND, () => this.check(true)));
 	}
 
-	/** The automatic check, once the IDE has started. */
-	checkAfterStartup(): void {
-		const timer = setTimeout(() => void this.check(), STARTUP_DELAY_MS);
-		this._register({ dispose: () => clearTimeout(timer) });
+	/** The automatic checks, once the IDE has started. */
+	checkAutomatically(): void {
+		const start = setTimeout(() => void this.check(), STARTUP_DELAY_MS);
+		const repeat = setInterval(() => void this.check(), CHECK_EVERY_MS);
+		this._register({
+			dispose: () => {
+				clearTimeout(start);
+				clearInterval(repeat);
+			}
+		});
 	}
 
 	/** @param askedByUser Also report when there is nothing new or the check failed. */
 	async check(askedByUser = false): Promise<void> {
-		const now = Date.now();
-		if (this._busy || (!askedByUser && now - this._context.globalState.get<number>(LAST_CHECK_KEY, 0) < CHECK_EVERY_MS)) {
+		if (this._busy) {
 			return;
 		}
 		this._busy = true;
@@ -74,7 +87,6 @@ export class TxpUpdater extends Disposable {
 				}
 				return;
 			}
-			await this._context.globalState.update(LAST_CHECK_KEY, now);
 			const current = await plugin.readVersion();
 			if (!isNewerVersion(release.version, current)) {
 				if (askedByUser) {
@@ -82,10 +94,16 @@ export class TxpUpdater extends Disposable {
 				}
 				return;
 			}
+			const postponed = this._context.globalState.get<PostponedUpdate>(POSTPONED_KEY);
+			if (!askedByUser && postponed?.version === release.version && Date.now() - postponed.at < ASK_AGAIN_MS) {
+				return;
+			}
 			const updateNow = 'לעדכן'; // Last, because Arduino IDE highlights the last button
 			const answer = await vscode.window.showInformationMessage(rtl(`יש גרסה חדשה של TXP Copilot: ${release.version} (מותקנת ${current}). לעדכן עכשיו?`), 'אחר כך', updateNow);
 			if (answer === updateNow) {
 				await this._update(plugin, release);
+			} else {
+				await this._context.globalState.update(POSTPONED_KEY, { version: release.version, at: Date.now() } satisfies PostponedUpdate);
 			}
 		} finally {
 			this._busy = false;

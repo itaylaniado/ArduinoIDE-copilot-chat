@@ -85,6 +85,7 @@ describe.skipIf(process.platform === 'win32')('TxpUpdater', () => {
 		});
 	});
 	afterEach(() => {
+		vi.useRealTimers();
 		updater.dispose();
 		fs.rmSync(ide, { recursive: true, force: true });
 	});
@@ -101,13 +102,35 @@ describe.skipIf(process.platform === 'win32')('TxpUpdater', () => {
 		expect(ui.messages).toEqual([expect.stringContaining('TXP Copilot מעודכן (גרסה 1.2.0).')]);
 	});
 
-	it('downloads nothing without permission, and asks again only the next day', async () => {
+	it('downloads nothing without permission, and asks again the next day or for a newer version', async () => {
+		vi.useFakeTimers({ toFake: ['Date'], now: 0 });
 		ui.answer = undefined;
 		await updater.check();
 		await updater.check();
 		expect(ui.messages).toHaveLength(1);
-		expect(requests).toEqual(['https://txpclass.com/copilot/latest.json']);
+		vi.setSystemTime(21 * 60 * 60 * 1000);
+		await updater.check();
+		expect(ui.messages).toHaveLength(2);
+		publish('1.3.0', 'newer');
+		await updater.check();
+		expect(ui.messages).toHaveLength(3);
+		expect(new Set(requests)).toEqual(new Set(['https://txpclass.com/copilot/latest.json']));
 		expect(installed()).toBe('old');
+	});
+
+	it('finds a version published while the IDE is open, without being asked', async () => {
+		const newer = published;
+		publish('1.1.0', 'same');
+		vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'] });
+		updater.checkAutomatically();
+		vi.advanceTimersByTime(15_000);
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		await new Promise(resolve => setImmediate(resolve));
+		expect(ui.messages).toEqual([]);
+		published = newer;
+		vi.advanceTimersByTime(60 * 60 * 1000);
+		vi.useRealTimers();
+		await vi.waitFor(() => expect(ui.messages.at(-1)).toContain('עודכן לגרסה 1.2.0'));
 	});
 
 	it('is silent when there is nothing new or no connection', async () => {
