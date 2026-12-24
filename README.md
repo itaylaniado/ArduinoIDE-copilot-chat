@@ -61,6 +61,18 @@ Arduino IDE 2.x is built on Eclipse Theia and Electron. Because Theia implements
 - **Header Model Picker**: Convenient dropdown menu in the chat header allowing instant switching between **GPT-4o**, **Claude 3.5 Sonnet**, **o1-mini**, and **GPT-4o mini**.
 - **Enterprise & Business Endpoint Resolution**: Easily route completions and token management to custom GitHub Enterprise servers or business endpoints via `arduino.copilot.apiBaseUrl` or the `COPILOT_API_URL` environment variable.
 
+#### Chat with your own Gemini API key
+In the full extension Copilot is the default, and a personal Gemini API key works for chat too. The student package, TXP Copilot, uses only the Gemini key and asks for it at the top of the chat.
+
+1. Open the model menu in the chat header and choose **Use your own Gemini API key…** (or run *Arduino Copilot: Set Gemini API Key for Chat*).
+2. Get a key from [Google AI Studio](https://aistudio.google.com/apikey) and paste it. The key is checked with Google, saved in the IDE's secure storage, and sent only to Google.
+3. Pick any model marked **Your Gemini key**. Course knowledge, summary search and sketch editing work the same way.
+
+- **Google requires Gemini API users to be 18 or older.**
+- **An API key is not a Gemini subscription.** Google AI Pro and student plans cannot be connected directly.
+- **Free keys have usage limits, and Google may use their content to improve its products.** Some models need a paid key.
+- **Code completion (ghost text) still needs Copilot.**
+
 ### 8. Extensible Agent Skills System
 - **Built-in Physical Computing Skills**: Shipped with 5 specialized embedded development skills that guide Copilot's reasoning and code generation:
   - 📌 **Pinout & Hardware Safety Advisor**: Prevents 5V/3.3V logic level mismatches, verifies dedicated I2C/SPI bus pins, and enforces GPIO sink/source current limits.
@@ -129,6 +141,19 @@ Turning TXP mode off brings back the general Arduino Copilot behaviour.
 
 ### Installation
 
+#### For students
+Quit Arduino IDE, paste one line, and open the IDE again. From version 1.1.0 it checks for a newer version once a day and asks before updating; the same line also updates. (Available once the contents of `.build/txp-release/` are uploaded to `txpclass.com/copilot/`.)
+
+macOS, in **Terminal**:
+```bash
+curl -fsSL https://txpclass.com/copilot/install.sh | sh
+```
+Windows, in **PowerShell**:
+```powershell
+irm https://txpclass.com/copilot/install.ps1 | iex
+```
+The previous version is kept in `~/.arduinoIDE/txp-copilot-backup/`.
+
 #### Option A: Direct Deployment to Arduino IDE (Development)
 1. Clone this repository:
    ```bash
@@ -147,15 +172,24 @@ Turning TXP mode off brings back the general Arduino Copilot behaviour.
    ```bash
    mkdir -p ~/.arduinoIDE/deployedPlugins/copilot-chat-0.44.0/extension/dist
    cp dist/extension.js dist/main.css dist/main.js ~/.arduinoIDE/deployedPlugins/copilot-chat-0.44.0/extension/dist/
+   cp package.json ~/.arduinoIDE/deployedPlugins/copilot-chat-0.44.0/extension/
    ```
-5. Restart Arduino IDE 2.x. Open the **Arduino Copilot** view in the sidebar.
+5. Restart Arduino IDE 2.x. Open the **TXP Copilot** view in the right sidebar. If an earlier version left it on the left, turn **TXP Copilot** off and on again in the **View** menu, or drag its icon to the right edge.
 
-#### Option B: Build VSIX Package
+#### Option B: Build a VSIX and the student installer
 ```bash
-npm run compile
-npx @vscode/vsce package --no-dependencies
+./script/txp/release.sh
 ```
-Install the resulting `.vsix` into Arduino IDE via `Cmd+Shift+P` $\rightarrow$ **Extensions: Install from VSIX...**.
+This creates `.build/txp-release/` with the TXP Copilot VSIX, its checksum and the installers for macOS and Windows. Raise `VERSION` in `script/txp/build.ts` for each release. Upload `latest.json` last: installed copies read it to find out about the new version.
+
+To collect opt-in usage statistics in a Google Sheet, see [script/txp/stats](script/txp/stats/README.md).
+
+TXP Copilot (`txpclass.txp-copilot`) holds only the Arduino chat and TXP course features, built from `standaloneExtension.ts`. Its chat runs only on the student's own Gemini API key: GitHub sign-in and Copilot models are left out, and the build fails if that code gets in. Google's [Gemini API terms](https://ai.google.dev/gemini-api/terms) require users to be 18 or older and do not allow apps aimed at, or likely to be used by, people under 18. The full extension must not be given to students: it bundles `@vscode/copilot-api` and `@anthropic-ai/claude-agent-sdk`, whose licenses do not allow sharing them in other products. The student build fails if a package without an approved license gets in. Copilot's inline code completion depends on those packages, so TXP Copilot does not have it.
+Arduino IDE has no screen for installing plugins, so to install a VSIX by hand:
+
+1. Quit Arduino IDE.
+2. Remove any earlier copy from both `~/.arduinoIDE/plugins/` and `~/.arduinoIDE/deployedPlugins/`. The IDE unpacks each VSIX once and never overwrites it.
+3. Copy the `.vsix` into `~/.arduinoIDE/plugins/` and start the IDE.
 
 ---
 

@@ -12,14 +12,17 @@ import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 import { AgentTool, createAgentTools, FileEditEvent, ToolArgs } from '../../agent/vscode-node/agentTools';
 import { buildSystemPrompt, buildTurnContext, trimHistory } from '../../agent/vscode-node/agentContext';
 import { truncateMiddle } from '../../agent/common/textEdits';
+import { ChatMessageParam } from '../../services/common/chatMessages';
+import { IChatModelService } from '../../services/common/chatModelService';
+import { ToolCallResult } from '../../services/common/chatStreamParser';
 import { IArduinoCliService } from '../../services/vscode-node/arduinoCliService';
 import { IBoardContextService } from '../../services/vscode-node/boardContextService';
-import { ChatMessageParam, ICopilotApiService, ToolCallResult } from '../../services/vscode-node/copilotApiService';
 import { ISerialSessionService } from '../../services/vscode-node/serialSessionService';
 import { ISerialTelemetryService } from '../../services/vscode-node/serialTelemetryService';
 import { ISketchService } from '../../services/vscode-node/sketchService';
 import { ISkillsService } from '../../services/vscode-node/skillsService';
 import { ArduinoCircuitDiagramTool } from '../../tools/vscode-node/arduinoCircuitDiagramTool';
+import { IStatsService } from '../../stats/vscode-node/statsService';
 import { ITxpCourseService } from '../../txp/vscode-node/txpCourseService';
 import { buildTxpSystemPrompt, createTxpAgentTools, TXP_TOOLS } from '../../txp/vscode-node/txpAssistant';
 
@@ -90,9 +93,10 @@ export class CopilotCliAgentBridge extends Disposable {
 		private readonly sketchService: ISketchService,
 		serialTelemetryService: ISerialTelemetryService,
 		private readonly serialSessionService: ISerialSessionService,
-		private readonly copilotApiService: ICopilotApiService,
+		private readonly chatModelService: IChatModelService,
 		private readonly skillsService: ISkillsService,
-		private readonly txpCourseService?: ITxpCourseService
+		private readonly txpCourseService?: ITxpCourseService,
+		statsService?: IStatsService
 	) {
 		super();
 		const tools = createAgentTools({
@@ -104,7 +108,7 @@ export class CopilotCliAgentBridge extends Disposable {
 			skills: skillsService,
 		});
 		if (txpCourseService) {
-			for (const tool of createTxpAgentTools(txpCourseService)) {
+			for (const tool of createTxpAgentTools(txpCourseService, statsService)) {
 				tools.set(tool.definition.function.name, tool);
 			}
 		}
@@ -137,8 +141,18 @@ export class CopilotCliAgentBridge extends Disposable {
 		}
 	}
 
+	/** The conversation as the model sees it. */
+	get history(): readonly ChatMessageParam[] {
+		return this._history;
+	}
+
 	clearHistory(): void {
-		this._history = [];
+		this.restoreHistory([]);
+	}
+
+	/** Continue a saved conversation, or start a new one. The sketch files are sent again with the next question. */
+	restoreHistory(history: readonly ChatMessageParam[]): void {
+		this._history = [...history];
 		this._sentFileHashes.clear();
 		this._sessionAllowed.clear();
 	}
@@ -170,7 +184,7 @@ export class CopilotCliAgentBridge extends Disposable {
 			}
 		} catch (err) {
 			if (!isCancellationError(err)) {
-				this._stream(messageId, `\n\n⚠️ ${describeError(err)}`);
+				this._stream(messageId, `\n\n⚠️ ${this._describeChatError(err)}`);
 			}
 		} finally {
 			if (cts.token.isCancellationRequested) {
@@ -202,14 +216,14 @@ export class CopilotCliAgentBridge extends Disposable {
 		const system: ChatMessageParam = { role: 'system', content: txpPrompt ? `${txpPrompt}${buildSystemPrompt(skills)}` : buildSystemPrompt(skills) };
 		const txpToolNames = new Set(TXP_TOOLS.map(t => t.function.name));
 		const toolDefinitions = [...this._tools.values()].map(t => t.definition).filter(d => txpEnabled || !txpToolNames.has(d.function.name));
-		const model = this.copilotApiService.getSelectedModel();
+		const model = this.chatModelService.getSelectedModel();
 
 		for (let step = 0; step < MAX_AGENT_STEPS; step++) {
 			if (token.isCancellationRequested) {
 				return;
 			}
 			let streamedText = false;
-			const response = await this.copilotApiService.streamChatWithTools(
+			const response = await this.chatModelService.streamChatWithTools(
 				[system, ...this._history],
 				chunk => {
 					streamedText = true;
@@ -326,6 +340,14 @@ export class CopilotCliAgentBridge extends Disposable {
 		return text;
 	}
 
+	private _describeChatError(err: unknown): string {
+		const message = describeError(err);
+		if (this.chatModelService.account && /Not authenticated|HTTP 401|HTTP 403/.test(message)) {
+			return `${message}\n\nSign in with the account button in the header, and check that your GitHub account has Copilot access. You can also use your own Gemini API key instead: add it from the model menu.`;
+		}
+		return message;
+	}
+
 	private _stream(messageId: string, chunk: string): void {
 		this._onDidReceiveChunk.fire({ messageId, chunk });
 	}
@@ -438,9 +460,5 @@ function codeBlock(text: string): string {
 }
 
 function describeError(err: unknown): string {
-	const message = err instanceof Error ? err.message : String(err);
-	if (/Not authenticated|HTTP 401|HTTP 403/.test(message)) {
-		return `${message}\n\nSign in with the account button in the header, and check that your GitHub account has Copilot access.`;
-	}
-	return message;
+	return err instanceof Error ? err.message : String(err);
 }

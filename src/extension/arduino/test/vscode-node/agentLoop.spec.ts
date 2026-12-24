@@ -14,7 +14,9 @@ vi.mock('vscode', () => ({
 import { buildSystemPrompt, buildTurnContext, hashText, trimHistory } from '../../agent/vscode-node/agentContext';
 import { applyReplacement, compactDiagnostics, diffStat, renderLines } from '../../agent/common/textEdits';
 import { CopilotCliAgentBridge, ToolStatusEvent } from '../../orchestrator/vscode-node/copilotCliAgentBridge';
-import { ChatCompletionResponse, ChatMessageParam, ICopilotApiService, ToolDefinition } from '../../services/vscode-node/copilotApiService';
+import { ChatMessageParam, ToolDefinition } from '../../services/common/chatMessages';
+import { IChatModelService } from '../../services/common/chatModelService';
+import { ChatCompletionResponse } from '../../services/common/chatStreamParser';
 import { computeSerialStats, detectBaudRate, parseNumericFields, SerialLineBuffer } from '../../services/common/serialBuffer';
 import { ISerialSessionService, SerialSessionState } from '../../services/vscode-node/serialSessionService';
 import { Emitter } from '../../../../util/vs/base/common/event';
@@ -138,17 +140,14 @@ describe('agent context', () => {
 	});
 });
 
-class FakeApi implements ICopilotApiService {
+class FakeApi implements IChatModelService {
 	declare _serviceBrand: undefined;
 	readonly requests: ChatMessageParam[][] = [];
 	readonly offeredTools: string[][] = [];
 	constructor(private readonly _responses: ChatCompletionResponse[]) { }
 	getSelectedModel() { return 'test-model'; }
-	setSelectedModel() { }
-	getApiBaseUrl() { return ''; }
-	async getCopilotToken() { return { token: '', apiEndpoint: '' }; }
+	async setSelectedModel() { }
 	async getAvailableModels() { return []; }
-	async streamChat() { return ''; }
 	async streamChatWithTools(messages: readonly ChatMessageParam[], onChunk: (c: string) => void, tools?: readonly ToolDefinition[], _model?: string, token?: CancellationToken): Promise<ChatCompletionResponse> {
 		this.requests.push([...messages]);
 		this.offeredTools.push((tools ?? []).map(t => t.function.name));
@@ -225,6 +224,16 @@ describe('agent loop', () => {
 		expect(tools.map(t => t.status)).toEqual(['running', 'done']);
 		expect(text.join('')).toContain('All good.');
 		expect(bridge.isBusy).toBe(false);
+	});
+
+	it('sends provider data on tool calls back unchanged (Gemini rejects the next step without it)', async () => {
+		const extra_content = { google: { thought_signature: 'SIG' } };
+		const api = new FakeApi([
+			{ content: '', toolCalls: [{ id: 'c1', type: 'function', function: { name: 'serial_read', arguments: '{}' }, extra_content }] },
+			{ content: 'ok' },
+		]);
+		await createBridge(api).bridge.sendMessage('read it', 'm1');
+		expect(api.requests[1].find(m => m.role === 'assistant')).toMatchObject({ tool_calls: [{ id: 'c1', extra_content }] });
 	});
 
 	it('asks before sending to the board and respects Skip', async () => {

@@ -9,6 +9,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as vscode from 'vscode';
 import { createServiceIdentifier } from '../../../../util/common/services';
+import { Emitter, Event } from '../../../../util/vs/base/common/event';
 import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 
 export interface CompileResult {
@@ -23,6 +24,12 @@ export interface CompileResult {
 		totalFlash?: number;
 		executableSectionsSize?: Array<{ name: string; size: number; maxSize: number }>;
 	};
+}
+
+/** A compile that the extension ran, also as part of an upload. */
+export interface CompileEvent {
+	readonly success: boolean;
+	readonly output: string;
 }
 
 export interface UploadResult {
@@ -111,6 +118,7 @@ export interface CoreSearchResult {
 export interface IArduinoCliService {
 	readonly _serviceBrand: undefined;
 	findCliPath(): Promise<string | undefined>;
+	readonly onDidCompile: Event<CompileEvent>;
 	compile(sketchPath: string, fqbn: string): Promise<CompileResult>;
 	upload(sketchPath: string, fqbn: string, port: string): Promise<UploadResult>;
 	listDetectedBoards(): Promise<ArduinoDetectedBoard[]>;
@@ -127,6 +135,8 @@ export const IArduinoCliService = createServiceIdentifier<IArduinoCliService>('I
 export class ArduinoCliService extends Disposable implements IArduinoCliService {
 	declare _serviceBrand: undefined;
 	private _cachedCliPath: string | undefined;
+	private readonly _onDidCompile = this._register(new Emitter<CompileEvent>());
+	public readonly onDidCompile = this._onDidCompile.event;
 
 	constructor() {
 		super();
@@ -228,6 +238,7 @@ export class ArduinoCliService extends Disposable implements IArduinoCliService 
 	public async compile(sketchPath: string, fqbn: string): Promise<CompileResult> {
 		const args = ['compile', '--fqbn', fqbn, '--format', 'json', sketchPath];
 		const res = await this.execCli(args);
+		this._onDidCompile.fire({ success: res.code === 0, output: `${res.stderr}\n${res.stdout}` });
 
 		if (res.code === 0) {
 			try {
@@ -256,6 +267,7 @@ export class ArduinoCliService extends Disposable implements IArduinoCliService 
 		// compile --upload so the board always gets the current sources (plain 'upload' flashes the last cached build)
 		const args = ['compile', '--upload', '-p', port, '--fqbn', fqbn, sketchPath];
 		const res = await this.execCli(args);
+		this._onDidCompile.fire({ success: res.code === 0, output: `${res.stderr}\n${res.stdout}` });
 		return {
 			success: res.code === 0,
 			output: res.stdout,

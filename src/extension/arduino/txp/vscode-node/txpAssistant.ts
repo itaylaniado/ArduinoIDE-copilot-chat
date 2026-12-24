@@ -5,7 +5,8 @@
 
 import * as vscode from 'vscode';
 import { AgentTool } from '../../agent/vscode-node/agentTools';
-import { ToolDefinition } from '../../services/vscode-node/copilotApiService';
+import { ToolDefinition } from '../../services/common/chatMessages';
+import { IStatsService } from '../../stats/vscode-node/statsService';
 import { ITxpCourseService } from './txpCourseService';
 import { TxpLesson } from '../common/txpParsing';
 
@@ -117,7 +118,7 @@ export async function buildTxpSystemPrompt(course: ITxpCourseService): Promise<s
  * Run a TXP tool call. Returns the tool result text to send back to the model,
  * or `undefined` when the call is not a TXP tool.
  */
-export async function executeTxpTool(course: ITxpCourseService, name: string, rawArgs: string): Promise<string | undefined> {
+export async function executeTxpTool(course: ITxpCourseService, name: string, rawArgs: string, stats?: IStatsService): Promise<string | undefined> {
 	if (name !== SEARCH_COURSE_SUMMARIES_TOOL.function.name && name !== OPEN_COURSE_SUMMARY_TOOL.function.name) {
 		return undefined;
 	}
@@ -137,6 +138,7 @@ export async function executeTxpTool(course: ITxpCourseService, name: string, ra
 		if (hits.length === 0) {
 			return `No section of the lesson summaries matched "${query}". Try other words (Hebrew or English), or answer from the course context.`;
 		}
+		stats?.record({ event: 'topic', lesson: hits[0].section.lesson, section: hits[0].section.id });
 		return hits.map(h => {
 			const s = h.section;
 			return `## Lesson ${s.lesson} · ${s.title}\nsection id: ${s.id || '(top)'}\nurl: ${course.getLessonUrl(s.lesson, s.id || undefined)}\n\n${h.snippet}`;
@@ -153,9 +155,9 @@ export async function executeTxpTool(course: ITxpCourseService, name: string, ra
 }
 
 /** The TXP course tools in the agent's tool format (the bridge offers them only while TXP mode is on). */
-export function createTxpAgentTools(course: ITxpCourseService): AgentTool[] {
+export function createTxpAgentTools(course: ITxpCourseService, stats?: IStatsService): AgentTool[] {
 	const run = async (name: string, args: Readonly<Record<string, unknown>>): Promise<string> =>
-		(await executeTxpTool(course, name, JSON.stringify(args))) ?? `Error: unknown tool ${name}.`;
+		(await executeTxpTool(course, name, JSON.stringify(args), stats)) ?? `Error: unknown tool ${name}.`;
 	return [
 		{
 			definition: SEARCH_COURSE_SUMMARIES_TOOL,

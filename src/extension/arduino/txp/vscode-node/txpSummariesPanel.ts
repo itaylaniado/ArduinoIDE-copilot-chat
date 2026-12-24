@@ -28,7 +28,8 @@ export class TxpSummariesPanel extends Disposable {
 	constructor(
 		private readonly course: ITxpCourseService,
 		private readonly globalState: vscode.Memento | undefined,
-		private readonly askAssistant: (prompt: string) => Promise<void>
+		private readonly askAssistant: (prompt: string) => Promise<void>,
+		private readonly onDidOpenLesson: (lesson: number) => void
 	) {
 		super();
 		this._register(this.course.onDidChange(() => this.postLessons()));
@@ -49,6 +50,9 @@ export class TxpSummariesPanel extends Disposable {
 			?? (args.lesson ? this.course.getLessonUrl(args.lesson, args.section) : (this._currentUrl || this.course.getSiteUrl()));
 		this._currentLesson = args.lesson ?? lessonFromUrl(url) ?? this._currentLesson;
 		this._currentUrl = url;
+		if (args.lesson) {
+			this.onDidOpenLesson(args.lesson);
+		}
 
 		const column = mode === 'main' ? vscode.ViewColumn.One : vscode.ViewColumn.Beside;
 		const modeChanged = mode !== this._mode;
@@ -98,6 +102,7 @@ export class TxpSummariesPanel extends Disposable {
 				case 'selectLesson':
 					if (typeof message.lesson === 'number') {
 						this._currentLesson = message.lesson;
+						this.onDidOpenLesson(message.lesson);
 						this._currentUrl = this.course.getLessonUrl(message.lesson);
 						this.postNavigate();
 					} else {

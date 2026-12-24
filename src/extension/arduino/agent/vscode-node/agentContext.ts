@@ -7,7 +7,7 @@
  * Pure prompt/history helpers for the Arduino agent (unit-testable, no VS Code dependency).
  */
 
-import { ChatMessageParam } from '../../services/vscode-node/copilotApiService';
+import { ChatMessageParam } from '../../services/common/chatMessages';
 
 export interface SkillSummary {
 	readonly id: string;

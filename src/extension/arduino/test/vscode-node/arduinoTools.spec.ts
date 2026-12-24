@@ -8,6 +8,7 @@ import { BoardContextService } from '../../services/vscode-node/boardContextServ
 import { SketchService } from '../../services/vscode-node/sketchService';
 import { SerialTelemetryService } from '../../services/vscode-node/serialTelemetryService';
 import { ArduinoBoardDetails, IArduinoCliService, CompileResult, UploadResult, ArduinoDetectedBoard, LibrarySearchResult, CoreSearchResult } from '../../services/vscode-node/arduinoCliService';
+import { Event } from '../../../../util/vs/base/common/event';
 import { ArduinoCompileTool } from '../../tools/vscode-node/arduinoCompileTool';
 import { ArduinoFixErrorsTool } from '../../tools/vscode-node/arduinoFixErrorsTool';
 import { ArduinoPinoutTool, PinoutOutput } from '../../tools/vscode-node/arduinoPinoutTool';
@@ -27,6 +28,7 @@ vi.mock('vscode', async importOriginal => {
 });
 
 class MockArduinoCliService implements IArduinoCliService {
+	readonly onDidCompile = Event.None;
 	declare _serviceBrand: undefined;
 	async findCliPath(): Promise<string | undefined> { return '/usr/local/bin/arduino-cli'; }
 	async compile(sketchPath: string, fqbn: string): Promise<CompileResult> {

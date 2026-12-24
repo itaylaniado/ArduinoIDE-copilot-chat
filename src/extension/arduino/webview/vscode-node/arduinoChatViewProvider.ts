@@ -11,14 +11,20 @@ import { IBoardContextService } from '../../services/vscode-node/boardContextSer
 import { ISketchService } from '../../services/vscode-node/sketchService';
 import { ISerialTelemetryService } from '../../services/vscode-node/serialTelemetryService';
 import { ISkillsService } from '../../services/vscode-node/skillsService';
-import { ICopilotApiService } from '../../services/vscode-node/copilotApiService';
+import { IChatModelService } from '../../services/common/chatModelService';
+import { IGeminiApiService } from '../../services/vscode-node/geminiApiService';
 import { ISerialSessionService } from '../../services/vscode-node/serialSessionService';
 import { CopilotCliAgentBridge } from '../../orchestrator/vscode-node/copilotCliAgentBridge';
+import { ChatSession, ChatSummary } from '../../history/common/chatSession';
+import { IChatHistoryService } from '../../history/vscode-node/chatHistoryService';
 import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 import { createServiceIdentifier } from '../../../../util/common/services';
-import { GitHubDeviceFlowAuth } from '../../auth/vscode-node/githubDeviceFlowAuth';
 import { DEFAULT_MAIN_CSS, DEFAULT_MAIN_JS } from './webviewAssets';
+import { rtl } from '../../txp/common/rtl';
+import { STATS_COMMAND } from '../../stats/vscode-node/statsCommand';
+import { IStatsService } from '../../stats/vscode-node/statsService';
 import { ITxpCourseService, TxpCourseSnapshot } from '../../txp/vscode-node/txpCourseService';
+import { REMOVE_GEMINI_KEY_COMMAND, SET_GEMINI_KEY_COMMAND } from '../../vscode-node/geminiKeyCommands';
 import { TXP_OPEN_SUMMARIES_COMMAND, TxpOpenSummariesArgs } from '../../txp/vscode-node/txpAssistant';
 
 export interface IArduinoChatViewProvider {
@@ -33,6 +39,10 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 
 	private _view?: vscode.WebviewView;
 	private readonly _agentBridge: CopilotCliAgentBridge;
+	private _chat = new ChatSession();
+	/** Set once the last chat of this sketch was looked up. */
+	private _lastChatRestored: Promise<void> | undefined;
+	private _saveWarningShown = false;
 
 	constructor(
 		private readonly extensionUri: vscode.Uri,
@@ -42,7 +52,10 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		@ISerialTelemetryService private readonly serialTelemetryService: ISerialTelemetryService,
 		@ISerialSessionService private readonly serialSessionService: ISerialSessionService,
 		@ISkillsService private readonly skillsService: ISkillsService,
-		@ICopilotApiService private readonly copilotApiService: ICopilotApiService,
+		@IChatModelService private readonly chatModelService: IChatModelService,
+		@IGeminiApiService private readonly geminiApiService: IGeminiApiService,
+		@IChatHistoryService private readonly chatHistoryService: IChatHistoryService,
+		@IStatsService private readonly statsService: IStatsService,
 		@ITxpCourseService private readonly txpCourseService?: ITxpCourseService
 	) {
 		super();
@@ -52,10 +65,12 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 			this.sketchService,
 			this.serialTelemetryService,
 			this.serialSessionService,
-			this.copilotApiService,
+			this.chatModelService,
 			this.skillsService,
-			this.txpCourseService
+			this.txpCourseService,
+			this.statsService
 		));
+		this._register(this.statsService.onDidChangeState(() => this.postStatsState()));
 
 		if (this.txpCourseService) {
 			this._register(this.txpCourseService.onDidChange(snapshot => this.postCourseInfo(snapshot)));
@@ -63,6 +78,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 
 		// Pipe streaming events from Agent Bridge to Webview
 		this._register(this._agentBridge.onDidReceiveChunk(event => {
+			this._chat.appendText(event.messageId, event.chunk);
 			this._view?.webview.postMessage({
 				type: 'chunk',
 				messageId: event.messageId,
@@ -71,10 +87,12 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		}));
 
 		this._register(this._agentBridge.onDidUpdateToolStatus(event => {
+			this._chat.setTool(event.messageId, event);
 			this._view?.webview.postMessage({ type: 'toolStatus', ...event, result: event.result?.slice(0, 4000) });
 		}));
 
 		this._register(this._agentBridge.onDidEditFile(event => {
+			this._chat.addEdit(event.messageId, event);
 			this._view?.webview.postMessage({ type: 'fileEdited', ...event });
 		}));
 
@@ -84,7 +102,8 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 
 		this._register(this._agentBridge.onDidFinishTurn(event => {
 			this._view?.webview.postMessage({ type: 'turnDone', messageId: event.messageId });
-			this._view?.webview.postMessage({ type: 'resolvedModel', model: this.copilotApiService.lastResolvedModel });
+			this._view?.webview.postMessage({ type: 'resolvedModel', model: this.chatModelService.lastResolvedModel });
+			void this.saveChat();
 		}));
 
 		this._register(this.serialSessionService.onDidReceiveLines(lines => {
@@ -103,14 +122,20 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 			});
 		}));
 
-		this._register(GitHubDeviceFlowAuth.getInstance().onDidChangeSessions(() => {
-			const session = GitHubDeviceFlowAuth.getInstance().getCurrentSession();
-			this._view?.webview.postMessage({
-				type: 'updateAuthStatus',
-				signedIn: !!session,
-				user: session?.account.label || ''
-			});
-		}));
+		this._register(this.geminiApiService.onDidChangeKey(() => this.postModels()));
+
+		if (this.chatModelService.account) {
+			this._register(this.chatModelService.account.onDidChange(() => this.postAuthStatus()));
+		}
+	}
+
+	private postStatsState(): void {
+		this._view?.webview.postMessage({ type: 'statsState', state: this.statsService.state });
+	}
+
+	private postAuthStatus(): void {
+		const user = this.chatModelService.account?.getUser();
+		this._view?.webview.postMessage({ type: 'updateAuthStatus', signedIn: !!user, user: user ?? '' });
 	}
 
 	public resolveWebviewView(
@@ -131,7 +156,48 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		webviewView.webview.onDidReceiveMessage(async (message) => {
 			switch (message.command) {
 				case 'sendMessage': {
+					if (/^\s*\/clear\b/i.test(message.text)) {
+						this.openChat(new ChatSession());
+						break;
+					}
+					if (!this._agentBridge.isBusy) {
+						this._chat.startTurn(message.replyId, message.text);
+						if (!message.text.trim().startsWith('/')) {
+							this.statsService.record({ event: 'question' });
+						}
+						this._view?.webview.postMessage({ type: 'chatTitle', title: this._chat.title });
+					}
 					await this._agentBridge.sendMessage(message.text, message.replyId);
+					break;
+				}
+				case 'getStatsState': {
+					this.postStatsState();
+					break;
+				}
+				case 'answerStats': {
+					this.statsService.setEnabled(!!message.enabled);
+					break;
+				}
+				case 'showStats': {
+					await vscode.commands.executeCommand(STATS_COMMAND);
+					break;
+				}
+				case 'feedback': {
+					this.statsService.record({ event: 'feedback', helpful: !!message.helpful });
+					break;
+				}
+				case 'getChat': {
+					this._lastChatRestored ??= this.restoreLastChat();
+					await this._lastChatRestored;
+					this.postChat();
+					break;
+				}
+				case 'newChat': {
+					this.openChat(new ChatSession());
+					break;
+				}
+				case 'showChatHistory': {
+					await this.pickChat();
 					break;
 				}
 				case 'cancel': {
@@ -180,7 +246,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 				case 'revertEdit': {
 					const success = await this.sketchService.revertFileEdit(message.filename, message.previousContent);
 					if (success) {
-						vscode.window.showInformationMessage(`Copilot changes to ${message.filename} reverted.`);
+						vscode.window.showInformationMessage(`Changes to ${message.filename} reverted.`);
 						this._view?.webview.postMessage({
 							type: 'revertResult',
 							filename: message.filename,
@@ -200,20 +266,15 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 					break;
 				}
 				case 'signIn': {
-					await GitHubDeviceFlowAuth.getInstance().signIn();
+					await this.chatModelService.account?.signIn();
 					break;
 				}
 				case 'signOut': {
-					await GitHubDeviceFlowAuth.getInstance().signOut();
+					await this.chatModelService.account?.signOut();
 					break;
 				}
 				case 'getAuthStatus': {
-					const session = GitHubDeviceFlowAuth.getInstance().getCurrentSession();
-					this._view?.webview.postMessage({
-						type: 'updateAuthStatus',
-						signedIn: !!session,
-						user: session?.account.label || ''
-					});
+					this.postAuthStatus();
 					break;
 				}
 				case 'openSummaries': {
@@ -245,31 +306,23 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 					break;
 				}
 				case 'getModels': {
-					try {
-						const models = await this.copilotApiService.getAvailableModels();
-						const selectedModel = this.copilotApiService.getSelectedModel();
-						this._view?.webview.postMessage({
-							type: 'updateModels',
-							models,
-							selectedModel
-						});
-					} catch (err: unknown) {
-						console.error('[ArduinoChatViewProvider] Failed to get models:', err);
-					}
+					await this.postModels();
 					break;
 				}
 				case 'selectModel': {
 					if (message.modelId) {
-						this.copilotApiService.setSelectedModel(message.modelId);
-						const models = await this.copilotApiService.getAvailableModels();
-						const selectedModel = this.copilotApiService.getSelectedModel();
-						this._view?.webview.postMessage({
-							type: 'updateModels',
-							models,
-							selectedModel
-						});
-						vscode.window.showInformationMessage(`Copilot model switched to ${message.modelName || message.modelId}`);
+						await this.chatModelService.setSelectedModel(message.modelId);
+						await this.postModels();
+						vscode.window.showInformationMessage(`Model switched to ${message.modelName || message.modelId}`);
 					}
+					break;
+				}
+				case 'setGeminiKey': {
+					await vscode.commands.executeCommand(SET_GEMINI_KEY_COMMAND);
+					break;
+				}
+				case 'removeGeminiKey': {
+					await vscode.commands.executeCommand(REMOVE_GEMINI_KEY_COMMAND);
 					break;
 				}
 				case 'getSkills': {
@@ -315,6 +368,72 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 				}
 			}
 		});
+	}
+
+	/** Continue where the student stopped in this sketch. */
+	private async restoreLastChat(): Promise<void> {
+		const [last] = await this.chatHistoryService.list();
+		const saved = last && await this.chatHistoryService.load(last.id);
+		if (saved) {
+			this._chat = new ChatSession(saved);
+			this._agentBridge.restoreHistory(saved.history);
+		}
+	}
+
+	private openChat(chat: ChatSession, history: Parameters<CopilotCliAgentBridge['restoreHistory']>[0] = []): void {
+		if (!this._agentBridge.isBusy) {
+			this._chat = chat;
+			this._agentBridge.restoreHistory(history);
+		}
+		this.postChat();
+	}
+
+	private postChat(): void {
+		this._view?.webview.postMessage({ type: 'loadChat', title: this._chat.title, turns: this._chat.turns, busy: this._agentBridge.isBusy });
+	}
+
+	private async pickChat(): Promise<void> {
+		const hebrew = !!this.txpCourseService?.isEnabled();
+		const chats = await this.chatHistoryService.list();
+		if (chats.length === 0) {
+			vscode.window.showInformationMessage(hebrew ? rtl('עדיין אין שיחות שמורות בסקיצה הזאת.') : 'This sketch has no saved chats yet.');
+			return;
+		}
+		const date = new Intl.DateTimeFormat(hebrew ? 'he-IL' : undefined, { dateStyle: 'medium', timeStyle: 'short' });
+		const items = chats.map((chat: ChatSummary) => ({
+			label: chat.title,
+			description: date.format(chat.updatedAt),
+			detail: chat.id === this._chat.id ? (hebrew ? 'השיחה הפתוחה' : 'Open now') : undefined,
+			id: chat.id,
+		}));
+		const picked = await vscode.window.showQuickPick(items, { placeHolder: hebrew ? 'איזו שיחה להמשיך?' : 'Which chat do you want to continue?', matchOnDescription: true });
+		if (!picked || picked.id === this._chat.id) {
+			return;
+		}
+		const saved = await this.chatHistoryService.load(picked.id);
+		if (saved) {
+			this.openChat(new ChatSession(saved), saved.history);
+		} else {
+			vscode.window.showErrorMessage(hebrew ? rtl('לא הצלחתי לפתוח את השיחה.') : 'Could not open this chat.');
+		}
+	}
+
+	private async saveChat(): Promise<void> {
+		if (this._chat.turns.length === 0) {
+			return;
+		}
+		try {
+			await this.chatHistoryService.save(this._chat.toSavedChat(this._agentBridge.history));
+		} catch (err) {
+			// For example a built-in example sketch, which is read-only. Chat still works, so say it once.
+			console.warn('[ArduinoChatViewProvider] Could not save the chat:', err);
+			if (!this._saveWarningShown) {
+				this._saveWarningShown = true;
+				vscode.window.showWarningMessage(this.txpCourseService?.isEnabled()
+					? rtl('אי אפשר לשמור את השיחה בתיקיית הסקיצה הזאת. היא תימחק כשתסגרו את החלון.')
+					: 'This chat cannot be saved in the sketch folder. It will be lost when you close the window.');
+			}
+		}
 	}
 
 	/**
@@ -419,7 +538,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		}
 
 		const selected = await vscode.window.showQuickPick(items, {
-			placeHolder: 'Select Arduino / Embedded Board for Copilot context & verification',
+			placeHolder: 'Select Arduino / Embedded Board for the chat and compile checks',
 			matchOnDescription: true,
 			matchOnDetail: true
 		});
@@ -436,7 +555,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 				boardName: activeBoard.name,
 				port: activePort
 			});
-			vscode.window.showInformationMessage(`Copilot target board set to ${activeBoard.name} (${selected.fqbn}).`);
+			vscode.window.showInformationMessage(`Target board set to ${activeBoard.name} (${selected.fqbn}).`);
 		}
 	}
 
@@ -469,6 +588,20 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 			return;
 		}
 		await vscode.env.openExternal(vscode.Uri.parse(url));
+	}
+
+	public async postModels(): Promise<void> {
+		try {
+			const [models, hasGeminiKey] = await Promise.all([this.chatModelService.getAvailableModels(), this.geminiApiService.hasKey()]);
+			this._view?.webview.postMessage({
+				type: 'updateModels',
+				models,
+				selectedModel: this.chatModelService.getSelectedModel(),
+				hasGeminiKey
+			});
+		} catch (err: unknown) {
+			console.error('[ArduinoChatViewProvider] Failed to get models:', err);
+		}
 	}
 
 	private postCourseInfo(snapshot: TxpCourseSnapshot): void {
@@ -525,10 +658,13 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 
 		const board = this.boardContextService.getActiveBoard();
 		const port = this.boardContextService.getActivePort() || 'No port';
-		const session = GitHubDeviceFlowAuth.getInstance().getCurrentSession();
-		const signedIn = !!session;
-		const authLabel = signedIn ? `👤 ${session!.account.label}` : '🔑 Sign In';
-		const selectedModel = this.copilotApiService.getSelectedModel();
+		const account = this.chatModelService.account;
+		const user = account?.getUser();
+		const authChip = account ? `
+			<button class="auth-chip ${user ? 'signed-in' : ''}" id="auth-btn" title="GitHub Account Status">
+				<span id="auth-label">${user ? `👤 ${escapeHtml(user)}` : '🔑 Sign In'}</span>
+			</button>` : '';
+		const selectedModel = this.chatModelService.getSelectedModel();
 		const course = this.txpCourseService?.getSnapshot();
 		const txp = !!course?.enabled;
 		const courseLabel = course ? escapeHtml(describeCourse(course)) : '';
@@ -543,6 +679,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		<div class="txp-actions">
 			<button class="txp-btn" id="txp-open-split" title="Open the lesson summaries next to your code">📖 Summaries</button>
 			<button class="txp-btn" id="txp-open-main" title="Open the lesson summaries as the main window">⛶</button>
+			<button class="txp-btn" id="stats-btn" title="נתוני שימוש למרצה" hidden>📊</button>
 		</div>
 	</div>` : '';
 
@@ -551,6 +688,30 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 				<p dir="rtl">אפשר לשאול על הקוד, על החיווט, או על כל נושא מהסיכומים. הלוח הנוכחי: <strong>${board.name}</strong>.</p>`
 			: `<p>Hello! I am your <strong>Arduino Copilot</strong>, tuned for physical computing and embedded microcontrollers on <strong>${board.name}</strong>.</p>
 				<p>I can edit, compile, upload and test your sketch on the board over serial. Type <code>/</code> for commands or just ask.</p>`;
+
+		// Without accounts a Gemini key is the only way to chat, so ask for it up front. main.js shows this when no key is saved.
+		const geminiSetup = account ? '' : `
+	<div class="gemini-setup" id="gemini-setup" hidden${txp ? ' dir="rtl"' : ''}>
+		<span>${txp ? 'כדי להתחיל לשאול, צריך מפתח Gemini API אישי של Google (מגיל 18 ומעלה).' : 'To start chatting, add your own Gemini API key from Google (18 or older).'}</span>
+		<button class="txp-btn" id="gemini-setup-btn">${txp ? 'הוספת מפתח' : 'Add key'}</button>
+	</div>`;
+
+		const statsBanner = txp ? `
+	<div class="stats-banner" id="stats-banner" dir="rtl" hidden>
+		<div>רוצים לעזור לשפר את השיעורים הבאים ואת הקורס למחזורים הבאים? כדי להבין אילו נושאים ברורים ואילו קשים, אפשר לשלוח למרצה מספרים בלבד: על אילו נושאים שאלתם ואילו שגיאות קומפילציה היו. בלי שמות, בלי שיחות ובלי קוד. הכיתה קטנה, ולכן ייתכן שהמרצה יוכל לנחש למי שייכים חלק מהמספרים. זה לא משפיע על הציון, ואפשר להפסיק בכל רגע.</div>
+		<div class="stats-actions">
+			<button class="txp-btn" id="stats-yes">אשמח לעזור</button>
+			<button class="txp-btn" id="stats-no">לא, תודה</button>
+			<button class="txp-btn" id="stats-what">מה נשלח?</button>
+		</div>
+	</div>` : '';
+
+		const chatBar = `
+	<div class="chat-bar"${txp ? ' dir="rtl"' : ''}>
+		<span class="chat-title" id="chat-title" dir="auto"></span>
+		<button class="txp-btn" id="chat-history-btn">${txp ? 'שיחות קודמות' : 'History'}</button>
+		<button class="txp-btn" id="new-chat-btn">${txp ? 'שיחה חדשה' : 'New chat'}</button>
+	</div>`;
 
 		const txpChips = txp ? `
 		<button class="action-chip txp-chip" data-action="מה כבר למדנו בקורס, ומה עוד לא?">🎓 מה למדנו?</button>
@@ -584,14 +745,12 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 				<span>🧠</span>
 				<span id="skills-count-label">Skills</span>
 				<span class="dropdown-arrow">▾</span>
-			</button>
-			<button class="auth-chip ${signedIn ? 'signed-in' : ''}" id="auth-btn" title="GitHub Account Status">
-				<span id="auth-label">${authLabel}</span>
-			</button>
+			</button>${authChip}
 		</div>
 		<button class="refresh-btn" id="refresh-board-btn" title="Refresh Connected Board">↻</button>
 	</div>
 
+${chatBar}${geminiSetup}${statsBanner}
 	<div class="messages-container" id="messages">
 		<div class="message-row assistant">
 			<div class="message-sender"><span>${assistantName}</span></div>
@@ -641,7 +800,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 				<button class="skills-modal-close-btn" id="close-skills-btn" title="Close">✕</button>
 			</div>
 			<div class="skills-modal-desc">
-				Skills instruct Copilot with specialized embedded rules and pinout guidance. Toggle active skills or add your own custom skill files in <code>.skills/</code>.
+				Skills give the assistant specialized embedded rules and pinout guidance. Toggle active skills or add your own custom skill files in <code>.skills/</code>.
 			</div>
 			<div class="skills-list" id="skills-list">
 				<!-- Dynamically populated from JS -->

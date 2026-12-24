@@ -7,7 +7,7 @@ import * as path from 'path';
 import { CancellationToken } from '../../../../util/vs/base/common/cancellation';
 import { IArduinoCliService } from '../../services/vscode-node/arduinoCliService';
 import { IBoardContextService } from '../../services/vscode-node/boardContextService';
-import { ToolDefinition } from '../../services/vscode-node/copilotApiService';
+import { ToolDefinition } from '../../services/common/chatMessages';
 import { computeSerialStats, detectBaudRate, formatStatsTable, SerialLine } from '../../services/common/serialBuffer';
 import { ISerialSessionService, LineEnding } from '../../services/vscode-node/serialSessionService';
 import { ISerialTelemetryService } from '../../services/vscode-node/serialTelemetryService';

@@ -56,7 +56,9 @@ body {
 
 .board-info {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
+	min-width: 0;
 	gap: 6px;
 }
 
@@ -771,6 +773,7 @@ input:checked + .skill-slider:before {
 /* ---------- TXP course mode ---------- */
 .txp-banner {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
 	gap: 6px;
@@ -797,6 +800,11 @@ input:checked + .skill-slider:before {
 }
 .txp-course-chip.offline #txp-course-label {
 	color: var(--arduino-orange);
+}
+
+.txp-banner .txp-course-chip {
+	flex: 1 0 auto;
+	max-width: 100%;
 }
 
 .txp-logo {
@@ -830,6 +838,95 @@ input:checked + .skill-slider:before {
 .txp-btn:hover {
 	background-color: var(--arduino-teal);
 	color: #ffffff;
+}
+
+.chat-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	padding: 5px 12px;
+	border-bottom: 1px solid var(--arduino-border);
+	font-size: 11px;
+}
+/* In a narrow panel the title gets its own line above the buttons */
+.chat-title {
+	flex: 1 1 120px;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	opacity: 0.8;
+}
+.chat-title:empty {
+	display: none;
+}
+.chat-bar .txp-btn {
+	flex-shrink: 0;
+	padding: 2px 6px;
+}
+.chat-bar .txp-btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.txp-btn[hidden] {
+	display: none;
+}
+
+.stats-banner {
+	padding: 8px 12px;
+	background-color: var(--arduino-teal-subtle);
+	border-bottom: 1px solid var(--arduino-border);
+	font-size: 12px;
+	line-height: 1.5;
+}
+.stats-banner[hidden] {
+	display: none;
+}
+.stats-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 6px;
+}
+
+.feedback-row {
+	display: flex;
+	gap: 4px;
+	margin-top: 6px;
+}
+.feedback-row button {
+	background: none;
+	border: none;
+	padding: 2px 4px;
+	font-size: 12px;
+	opacity: 0.6;
+	cursor: pointer;
+}
+.feedback-row button:hover:enabled,
+.feedback-row button.chosen {
+	opacity: 1;
+}
+.feedback-row button:disabled {
+	cursor: default;
+}
+.feedback-row button:disabled:not(.chosen) {
+	opacity: 0.2;
+}
+
+.gemini-setup {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 12px;
+	background-color: var(--arduino-teal-subtle);
+	border-bottom: 1px solid var(--arduino-border);
+	font-size: 12px;
+}
+.gemini-setup[hidden] {
+	display: none;
 }
 
 .action-chip.txp-chip {

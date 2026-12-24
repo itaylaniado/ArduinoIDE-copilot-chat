@@ -14,7 +14,10 @@ import { ISketchService } from '../services/vscode-node/sketchService';
 import { ISerialSessionService } from '../services/vscode-node/serialSessionService';
 import { ArduinoChatViewProvider } from '../webview/vscode-node/arduinoChatViewProvider';
 import { IVSCodeExtensionContext } from '../../../platform/extContext/common/extensionContext';
-import { GitHubDeviceFlowAuth } from '../auth/vscode-node/githubDeviceFlowAuth';
+import { registerGeminiKeyCommands } from './geminiKeyCommands';
+import { IChatAccount, IChatModelService } from '../services/common/chatModelService';
+import { IGeminiApiService } from '../services/vscode-node/geminiApiService';
+import { IStatsService } from '../stats/vscode-node/statsService';
 import { ITxpCourseService } from '../txp/vscode-node/txpCourseService';
 import { TxpSummariesPanel } from '../txp/vscode-node/txpSummariesPanel';
 import { TXP_OPEN_SUMMARIES_COMMAND, TxpOpenSummariesArgs } from '../txp/vscode-node/txpAssistant';
@@ -29,7 +32,10 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 		@ISketchService private readonly sketchService: ISketchService,
 		@ISerialSessionService private readonly serialSessionService: ISerialSessionService,
 		@IVSCodeExtensionContext private readonly extensionContext: IVSCodeExtensionContext,
-		@ITxpCourseService private readonly txpCourseService: ITxpCourseService
+		@ITxpCourseService private readonly txpCourseService: ITxpCourseService,
+		@IChatModelService private readonly chatModelService: IChatModelService,
+		@IGeminiApiService private readonly geminiApiService: IGeminiApiService,
+		@IStatsService private readonly statsService: IStatsService
 	) {
 		super();
 		this.registerViewsAndCommands();
@@ -55,6 +61,7 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 		);
 
 		this.registerTxpCommands(chatProvider);
+		this._register(registerGeminiKeyCommands(this.geminiApiService, this.chatModelService, () => chatProvider.postModels()));
 
 		// Register Arduino Copilot Commands
 		this._register(
@@ -81,7 +88,7 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 					if (res.success) {
 						vscode.window.showInformationMessage(`Compilation SUCCESS for ${activeBoard.name}!`);
 					} else {
-						vscode.window.showErrorMessage(`Compilation FAILED. Open Arduino Copilot to fix.`);
+						vscode.window.showErrorMessage(`Compilation FAILED. Open the chat to fix it.`);
 					}
 				});
 			})
@@ -116,46 +123,32 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 			})
 		);
 
-		// Authentication Commands (GitHub Device Flow)
-		const auth = GitHubDeviceFlowAuth.getInstance();
+		if (this.chatModelService.account) {
+			this.registerAccountCommands(this.chatModelService.account);
+		}
+	}
 
-		this._register(
-			vscode.commands.registerCommand('arduinoCopilot.signIn', async () => {
-				await auth.signIn();
-			})
-		);
-		this._register(
-			vscode.commands.registerCommand('copilot.signIn', async () => {
-				await auth.signIn();
-			})
-		);
-
-		this._register(
-			vscode.commands.registerCommand('arduinoCopilot.signOut', async () => {
-				await auth.signOut();
-			})
-		);
-		this._register(
-			vscode.commands.registerCommand('copilot.signOut', async () => {
-				await auth.signOut();
-			})
-		);
-
+	private registerAccountCommands(account: IChatAccount): void {
+		for (const prefix of ['arduinoCopilot', 'copilot']) {
+			this._register(vscode.commands.registerCommand(`${prefix}.signIn`, () => account.signIn()));
+			this._register(vscode.commands.registerCommand(`${prefix}.signOut`, () => account.signOut()));
+		}
 		this._register(
 			vscode.commands.registerCommand('arduinoCopilot.authStatus', async () => {
-				const session = auth.getCurrentSession();
-				if (session) {
-					vscode.window.showInformationMessage(`Signed in to GitHub Copilot as ${session.account.label}`);
+				const user = account.getUser();
+				if (user) {
+					vscode.window.showInformationMessage(`Signed in to GitHub Copilot as ${user}`);
 				} else {
 					const signInOpt = 'Sign In';
 					const pick = await vscode.window.showWarningMessage('Not signed in to GitHub Copilot.', signInOpt);
 					if (pick === signInOpt) {
-						await auth.signIn();
+						await account.signIn();
 					}
 				}
 			})
 		);
 	}
+
 	/**
 	 * TXP course commands: lesson summaries viewer (split / main) and the weekly course context.
 	 */
@@ -164,7 +157,8 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 		const summaries = this._register(new TxpSummariesPanel(
 			course,
 			this.extensionContext?.globalState,
-			prompt => chatProvider.askAssistant(prompt)
+			prompt => chatProvider.askAssistant(prompt),
+			lesson => this.statsService.record({ event: 'summary_opened', lesson })
 		));
 
 		const ensureEnabled = (): boolean => {

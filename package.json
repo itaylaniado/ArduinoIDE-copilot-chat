@@ -2159,6 +2159,16 @@
 				"category": "Arduino Copilot"
 			},
 			{
+				"command": "arduinoCopilot.setGeminiKey",
+				"title": "Set Gemini API Key for Chat",
+				"category": "Arduino Copilot"
+			},
+			{
+				"command": "arduinoCopilot.removeGeminiKey",
+				"title": "Remove Gemini API Key",
+				"category": "Arduino Copilot"
+			},
+			{
 				"command": "txp.openSummaries",
 				"title": "Open Lesson Summaries",
 				"category": "TXP"
@@ -5955,12 +5965,14 @@
 			]
 		},
 		"viewsContainers": {
-			"activitybar": [
+			"right": [
 				{
 					"id": "arduino-copilot",
 					"title": "TXP Copilot",
 					"icon": "assets/copilot.png"
-				},
+				}
+			],
+			"activitybar": [
 				{
 					"id": "copilot-chat",
 					"title": "Chat Debug",

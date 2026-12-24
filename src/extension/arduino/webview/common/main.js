@@ -27,6 +27,8 @@
 	const modelSelectorBtn = document.getElementById('model-selector-btn');
 	const modelDropdownMenu = document.getElementById('model-dropdown-menu');
 	const activeModelName = document.getElementById('active-model-name');
+	const geminiSetup = document.getElementById('gemini-setup');
+	const geminiSetupBtn = document.getElementById('gemini-setup-btn');
 	const skillsBtn = document.getElementById('skills-btn');
 	const skillsCountLabel = document.getElementById('skills-count-label');
 	const skillsModalBackdrop = document.getElementById('skills-modal-backdrop');
@@ -37,6 +39,12 @@
 	const txpCourseLabel = document.getElementById('txp-course-label');
 	const txpOpenSplit = document.getElementById('txp-open-split');
 	const txpOpenMain = document.getElementById('txp-open-main');
+	const chatTitle = document.getElementById('chat-title');
+	const chatHistoryBtn = document.getElementById('chat-history-btn');
+	const newChatBtn = document.getElementById('new-chat-btn');
+	const statsBanner = document.getElementById('stats-banner');
+	const statsBtn = document.getElementById('stats-btn');
+	const greeting = messagesContainer ? messagesContainer.firstElementChild : null;
 	const assistantName = document.body.classList.contains('txp-mode') ? 'TXP Copilot' : 'Arduino Copilot';
 
 	// TXP course: open the lesson summaries / refresh the weekly course context
@@ -69,6 +77,8 @@
 	let currentAvailableModels = [];
 	let currentSelectedModel = 'auto';
 	let lastResolvedModel = '';
+	let hasGeminiKey = false;
+	let statsState = 'unavailable';
 	let currentSkills = [];
 
 	if (authBtn) {
@@ -79,6 +89,10 @@
 				vscode.postMessage({ command: 'signIn' });
 			}
 		});
+	}
+
+	if (geminiSetupBtn) {
+		geminiSetupBtn.addEventListener('click', () => vscode.postMessage({ command: 'setGeminiKey' }));
 	}
 
 	// Model Dropdown Toggle & Selection
@@ -151,6 +165,9 @@
 	/** messageId -> { row, blocks, textBlock, text, renderPending } */
 	const assistantMessages = new Map();
 	let busy = false;
+	/** False until the last chat of this sketch was loaded; sending waits for it. */
+	let chatLoaded = false;
+	let pendingPrompt = '';
 	let slashCommands = [];
 	let slashIndex = 0;
 
@@ -170,9 +187,60 @@
 	vscode.postMessage({ command: 'getModels' });
 	vscode.postMessage({ command: 'getSkills' });
 	vscode.postMessage({ command: 'getCommands' });
+	vscode.postMessage({ command: 'getChat' });
+	vscode.postMessage({ command: 'getStatsState' });
+
+	for (const [id, message] of [
+		['stats-yes', { command: 'answerStats', enabled: true }],
+		['stats-no', { command: 'answerStats', enabled: false }],
+		['stats-what', { command: 'showStats' }],
+		['stats-btn', { command: 'showStats' }],
+	]) {
+		const btn = document.getElementById(id);
+		if (btn) {
+			btn.addEventListener('click', () => vscode.postMessage(message));
+		}
+	}
+
+	/** Ask about statistics only after the key is set up, so there is one request at a time. */
+	function renderStats() {
+		if (statsBanner) { statsBanner.hidden = statsState !== 'ask' || !hasGeminiKey; }
+		if (statsBtn) { statsBtn.hidden = statsState === 'unavailable'; }
+	}
+
+	/** 👍 / 👎 under a new answer. Only the choice is counted. */
+	function addFeedback(msg) {
+		const row = document.createElement('div');
+		row.className = 'feedback-row';
+		for (const [label, title, helpful] of [['👍', 'עזר לי', true], ['👎', 'לא עזר לי', false]]) {
+			const btn = document.createElement('button');
+			btn.textContent = label;
+			btn.title = title;
+			btn.addEventListener('click', () => {
+				vscode.postMessage({ command: 'feedback', helpful });
+				btn.classList.add('chosen');
+				row.querySelectorAll('button').forEach(b => { b.disabled = true; });
+			});
+			row.appendChild(btn);
+		}
+		msg.bubble.appendChild(row);
+	}
+
+	if (newChatBtn) {
+		newChatBtn.addEventListener('click', () => {
+			vscode.postMessage({ command: 'newChat' });
+			if (chatInput) { chatInput.focus(); }
+		});
+	}
+	if (chatHistoryBtn) {
+		chatHistoryBtn.addEventListener('click', () => vscode.postMessage({ command: 'showChatHistory' }));
+	}
 
 	function setBusy(value) {
 		busy = value;
+		for (const btn of [newChatBtn, chatHistoryBtn]) {
+			if (btn) { btn.disabled = value; }
+		}
 		if (sendBtn) {
 			sendBtn.textContent = value ? '■' : '➤';
 			sendBtn.title = value ? 'Stop' : 'Send';
@@ -182,7 +250,7 @@
 
 	// Handle sending messages
 	function sendCurrentMessage() {
-		if (!chatInput || busy) { return; }
+		if (!chatInput || busy || !chatLoaded) { return; }
 		const text = chatInput.value.trim();
 		if (!text) { return; }
 		hideSlashMenu();
@@ -192,7 +260,7 @@
 		chatInput.style.height = 'auto';
 
 		const replyId = 'msg_' + Date.now();
-		createAssistantMessage(replyId);
+		createAssistantMessage(replyId).isCommand = text.startsWith('/');
 		setBusy(true);
 
 		vscode.postMessage({ command: 'sendMessage', text, replyId });
@@ -421,8 +489,24 @@
 					flushRender(msg);
 					msg.row.classList.remove('working');
 					msg.row.querySelectorAll('.confirm-card:not(.answered)').forEach(card => card.remove());
+					if (statsState === 'on' && !msg.isCommand) {
+						addFeedback(msg);
+					}
 				}
 				setBusy(false);
+				break;
+			}
+			case 'statsState': {
+				statsState = message.state;
+				renderStats();
+				break;
+			}
+			case 'loadChat': {
+				loadChat(message);
+				break;
+			}
+			case 'chatTitle': {
+				setChatTitle(message.title);
 				break;
 			}
 			case 'updateCommands': {
@@ -472,6 +556,11 @@
 			case 'updateModels': {
 				currentAvailableModels = message.models || [];
 				currentSelectedModel = message.selectedModel || 'auto';
+				hasGeminiKey = !!message.hasGeminiKey;
+				if (geminiSetup) {
+					geminiSetup.hidden = hasGeminiKey;
+				}
+				renderStats();
 				renderModelPicker(currentAvailableModels, currentSelectedModel);
 				break;
 			}
@@ -481,7 +570,9 @@
 				break;
 			}
 			case 'injectPrompt': {
-				if (chatInput && message.text) {
+				if (!chatLoaded) {
+					pendingPrompt = message.text || '';
+				} else if (chatInput && message.text) {
 					chatInput.value = message.text;
 					sendCurrentMessage();
 				}
@@ -509,7 +600,7 @@
 
 	function renderModelPicker(models, selected) {
 		const found = models.find(m => m.id === selected);
-		const selectedName = found ? found.name : (selected === 'auto' ? 'Auto' : selected);
+		const selectedName = found ? found.name : (selected === 'auto' ? (geminiSetup ? 'Gemini' : 'Auto') : selected.replace(/^gemini-key:/, ''));
 		if (activeModelName) {
 			activeModelName.textContent = selectedName;
 		}
@@ -550,7 +641,28 @@
 			});
 			modelDropdownMenu.appendChild(item);
 		});
+		if (models.length > 0) {
+			modelDropdownMenu.lastElementChild.classList.add('separated');
+		}
+		addModelMenuAction(hasGeminiKey ? 'Change Gemini API key…' : 'Use your own Gemini API key…', 'setGeminiKey');
+		if (hasGeminiKey) {
+			addModelMenuAction('Remove Gemini API key', 'removeGeminiKey');
+		}
 		positionModelMenu();
+	}
+
+	function addModelMenuAction(label, command) {
+		const item = document.createElement('div');
+		item.className = 'model-dropdown-item';
+		const name = document.createElement('span');
+		name.className = 'model-name';
+		name.textContent = label;
+		item.appendChild(name);
+		item.addEventListener('click', () => {
+			modelDropdownMenu.classList.remove('open');
+			vscode.postMessage({ command });
+		});
+		modelDropdownMenu.appendChild(item);
 	}
 
 	function renderSkillsList(skills) {
@@ -616,6 +728,46 @@
 			card.appendChild(desc);
 			skillsList.appendChild(card);
 		});
+	}
+
+	function setChatTitle(title) {
+		if (chatTitle) {
+			chatTitle.textContent = title || '';
+			chatTitle.title = title || '';
+		}
+	}
+
+	/** Show a saved chat, or an empty one. */
+	function loadChat(chat) {
+		if (!messagesContainer) { return; }
+		messagesContainer.textContent = '';
+		if (greeting) { messagesContainer.appendChild(greeting); }
+		assistantMessages.clear();
+		const turns = chat.turns || [];
+		turns.forEach((turn, i) => {
+			appendUserMessage(turn.user);
+			const msg = createAssistantMessage(turn.id);
+			for (const block of turn.blocks) {
+				if (block.type === 'text') {
+					appendChunk(turn.id, block.text);
+				} else if (block.type === 'tool') {
+					updateToolRow({ ...block, messageId: turn.id });
+				} else if (block.type === 'edit') {
+					renderFileEditCard(msg, block);
+				}
+			}
+			flushRender(msg);
+			msg.row.classList.toggle('working', !!chat.busy && i === turns.length - 1);
+		});
+		setChatTitle(chat.title);
+		setBusy(!!chat.busy);
+		scrollToBottom();
+		chatLoaded = true;
+		if (pendingPrompt && chatInput && !busy) {
+			chatInput.value = pendingPrompt;
+			pendingPrompt = '';
+			sendCurrentMessage();
+		}
 	}
 
 	function appendUserMessage(text) {
@@ -790,6 +942,12 @@
 		info.appendChild(title);
 		info.appendChild(exp);
 
+		card.appendChild(info);
+		msg.blocks.appendChild(card);
+		if (event.previousContent === undefined) {
+			return; // Saved chat: the file may have changed since, so there is nothing safe to undo
+		}
+
 		const revertBtn = document.createElement('button');
 		revertBtn.className = 'file-edit-revert-btn';
 		revertBtn.setAttribute('data-filename', event.filename);
@@ -800,9 +958,7 @@
 			revertBtn.textContent = 'Undoing…';
 		});
 
-		card.appendChild(info);
 		card.appendChild(revertBtn);
-		msg.blocks.appendChild(card);
 	}
 
 	// Serial panel
@@ -888,7 +1044,7 @@
 					html += `
 					<div class="code-container">
 						<div class="code-header">
-							<span>${codeLang}</span>
+							<span>${escapeHtml(codeLang)}</span>
 							<div class="code-actions">
 								<button class="code-action-btn apply-btn" data-code="${escapeHtml(rawCode)}">Apply to Sketch</button>
 								<button class="code-action-btn copy-btn" data-code="${escapeHtml(rawCode)}">Copy</button>

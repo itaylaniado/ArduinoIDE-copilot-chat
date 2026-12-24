@@ -6,11 +6,16 @@
 import * as vscode from 'vscode';
 import * as https from 'https';
 import { URL } from 'url';
-import { createServiceIdentifier } from '../../../../util/common/services';
 import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 import { GitHubDeviceFlowAuth } from '../../auth/vscode-node/githubDeviceFlowAuth';
-import { CancellationError } from '../../../../util/vs/base/common/errors';
+import { CancellationToken } from '../../../../util/vs/base/common/cancellation';
+import { ChatMessageParam, ToolDefinition } from '../common/chatMessages';
+import { IChatAccount, IChatModelService } from '../common/chatModelService';
+import { ChatCompletionResponse } from '../common/chatStreamParser';
 import { AUTO_MODEL_ID, CopilotModelInfo, FALLBACK_COPILOT_MODELS, parseChatModels, pickAutoModel, withAutoModel } from '../common/copilotModels';
+import { isGeminiKeyModel, withoutExtraContent } from '../common/geminiModels';
+import { requestJson, streamChatCompletion } from './chatHttp';
+import { IGeminiApiService } from './geminiApiService';
 
 interface AutoModeSession {
 	readonly available_models: readonly string[];
@@ -24,54 +29,8 @@ const EDITOR_HEADERS = {
 	'Editor-Plugin-Version': 'copilot-chat/0.44.0',
 } as const;
 
-import { CancellationToken } from '../../../../util/vs/base/common/cancellation';
-
-/**
- * OpenAI-compatible chat message. Assistant messages may carry tool calls,
- * and tool messages carry the result for a specific tool call id.
- */
-export type ChatMessageParam =
-	| { readonly role: 'system' | 'user'; readonly content: string }
-	| { readonly role: 'assistant'; readonly content: string | null; readonly tool_calls?: readonly ToolCallResult[] }
-	| { readonly role: 'tool'; readonly tool_call_id: string; readonly content: string };
-
-export interface ToolDefinition {
-	type: 'function';
-	function: {
-		name: string;
-		description: string;
-		parameters: Record<string, unknown>;
-	};
-}
-
-/** One `data:` chunk of a streamed `/chat/completions` response. */
-interface ChatCompletionStreamChunk {
-	readonly choices?: ReadonlyArray<{
-		readonly delta?: {
-			readonly content?: string;
-			readonly tool_calls?: ReadonlyArray<{
-				readonly index?: number;
-				readonly id?: string;
-				readonly function?: { readonly name?: string; readonly arguments?: string };
-			}>;
-		};
-	}>;
-}
-
-export interface ToolCallResult {
-	id: string;
-	type: 'function';
-	function: {
-		name: string;
-		arguments: string;
-	};
-}
-
-export interface ChatCompletionResponse {
-	content: string;
-	toolCalls?: ToolCallResult[];
-}
-
+export type { ChatMessageParam, ToolDefinition } from '../common/chatMessages';
+export type { ChatCompletionResponse, ToolCallResult } from '../common/chatStreamParser';
 export { AUTO_MODEL_ID, CopilotModelInfo, FALLBACK_COPILOT_MODELS } from '../common/copilotModels';
 
 export const EDIT_SKETCH_FILE_TOOL: ToolDefinition = {
@@ -127,33 +86,15 @@ export interface CopilotTokenData {
 	expires_at: number;
 }
 
-export interface ICopilotApiService {
-	readonly _serviceBrand: undefined;
-	getCopilotToken(forceRefresh?: boolean): Promise<{ token: string; apiEndpoint: string }>;
-	getAvailableModels(forceRefresh?: boolean): Promise<CopilotModelInfo[]>;
-	getSelectedModel(): string;
-	setSelectedModel(modelId: string): void;
-	/** The concrete model the last request used (differs from the selection when Auto is selected). */
-	readonly lastResolvedModel?: string;
-	getApiBaseUrl(tokenApiEndpoint?: string): string;
-	streamChat(
-		messages: ChatMessageParam[],
-		onChunk: (chunk: string) => void,
-		model?: string
-	): Promise<string>;
-	streamChatWithTools(
-		messages: readonly ChatMessageParam[],
-		onChunk: (chunk: string) => void,
-		tools?: readonly ToolDefinition[],
-		model?: string,
-		token?: CancellationToken
-	): Promise<ChatCompletionResponse>;
-}
-
-export const ICopilotApiService = createServiceIdentifier<ICopilotApiService>('ICopilotApiService');
-
-export class CopilotApiService extends Disposable implements ICopilotApiService {
+export class CopilotApiService extends Disposable implements IChatModelService {
 	declare _serviceBrand: undefined;
+
+	readonly account: IChatAccount = {
+		onDidChange: listener => GitHubDeviceFlowAuth.getInstance().onDidChangeSessions(() => listener()),
+		getUser: () => GitHubDeviceFlowAuth.getInstance().getCurrentSession()?.account.label,
+		signIn: async () => { await GitHubDeviceFlowAuth.getInstance().signIn(); },
+		signOut: () => GitHubDeviceFlowAuth.getInstance().signOut(),
+	};
 
 	private _cachedTokenData: CopilotTokenData | undefined;
 	private _cachedModels: { models: CopilotModelInfo[]; timestamp: number } | undefined;
@@ -162,7 +103,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 	private _chatModels: CopilotModelInfo[] = [];
 	private _autoSession: AutoModeSession | undefined;
 
-	constructor() {
+	constructor(@IGeminiApiService private readonly _gemini?: IGeminiApiService) {
 		super();
 	}
 
@@ -206,19 +147,35 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		return this._selectedModel || AUTO_MODEL_ID;
 	}
 
-	public setSelectedModel(modelId: string): void {
+	public async setSelectedModel(modelId: string): Promise<void> {
 		this._selectedModel = modelId;
 		try {
 			const config = vscode.workspace.getConfiguration('arduino.copilot');
-			config.update('model', modelId, vscode.ConfigurationTarget.Global);
+			await config.update('model', modelId, vscode.ConfigurationTarget.Global);
 		} catch { }
+	}
+
+	/**
+	 * Models for the picker: Copilot's, plus the ones the student's own Gemini key can use.
+	 */
+	public async getAvailableModels(forceRefresh = false): Promise<CopilotModelInfo[]> {
+		let gemini: CopilotModelInfo[] = [];
+		try {
+			gemini = await this._gemini?.getModels() ?? [];
+		} catch (err) {
+			console.warn('[CopilotApiService] Could not fetch Gemini models:', err);
+		}
+		if (gemini.length > 0 && !this.getGitHubToken()) {
+			return gemini;
+		}
+		return [...await this.getCopilotModels(forceRefresh), ...gemini];
 	}
 
 	/**
 	 * Dynamically discover models available from the Copilot API endpoint (/models).
 	 * Falls back gracefully to standard supported models if unavailable or offline.
 	 */
-	public async getAvailableModels(forceRefresh = false): Promise<CopilotModelInfo[]> {
+	private async getCopilotModels(forceRefresh = false): Promise<CopilotModelInfo[]> {
 		const now = Date.now();
 		if (!forceRefresh && this._cachedModels && (now - this._cachedModels.timestamp < 10 * 60 * 1000)) {
 			return this._cachedModels.models;
@@ -251,7 +208,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 	 */
 	private async resolveModel(tokenInfo: { token: string; apiEndpoint: string }, model: string): Promise<{ model: string; headers: Record<string, string> }> {
 		if (this._chatModels.length === 0) {
-			await this.getAvailableModels();
+			await this.getCopilotModels();
 		}
 		if (model !== AUTO_MODEL_ID) {
 			// A saved model this client cannot call (not in the usable list) falls back to Auto.
@@ -309,17 +266,9 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		}
 
 		// 1. Obtain GitHub OAuth token
-		const auth = GitHubDeviceFlowAuth.getInstance();
-		const session = auth.getCurrentSession();
-		let oauthToken = session?.accessToken;
-
+		const oauthToken = this.getGitHubToken();
 		if (!oauthToken) {
-			const saved = auth.readSavedToken();
-			oauthToken = saved?.token;
-		}
-
-		if (!oauthToken) {
-			throw new Error('Not authenticated with GitHub Copilot. Please click the "Sign In" button in the Arduino Copilot banner.');
+			throw new Error('Not authenticated with GitHub Copilot.');
 		}
 
 		// 2. Exchange OAuth token for Copilot API token
@@ -328,6 +277,11 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 
 		const apiEndpoint = this.getApiBaseUrl(tokenData.endpoints?.api);
 		return { token: tokenData.token, apiEndpoint };
+	}
+
+	private getGitHubToken(): string | undefined {
+		const auth = GitHubDeviceFlowAuth.getInstance();
+		return auth.getCurrentSession()?.accessToken || auth.readSavedToken()?.token;
 	}
 
 	/**
@@ -354,6 +308,12 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		token?: CancellationToken
 	): Promise<ChatCompletionResponse> {
 		const effectiveModel = model || this.getSelectedModel();
+		const geminiModel = await this.resolveGeminiModel(effectiveModel);
+		if (this._gemini && geminiModel) {
+			this._lastResolvedModel = geminiModel;
+			return this._gemini.streamChat(messages, onChunk, tools, geminiModel, token);
+		}
+
 		let tokenInfo = await this.getCopilotToken();
 		let resolved = await this.resolveModel(tokenInfo, effectiveModel);
 		this._lastResolvedModel = resolved.model;
@@ -375,6 +335,18 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		}
 	}
 
+	/** The Gemini model to use, or undefined when the request goes to Copilot. */
+	private async resolveGeminiModel(model: string): Promise<string | undefined> {
+		if (isGeminiKeyModel(model)) {
+			return model;
+		}
+		// A student with only a Gemini key has no Copilot to fall back to.
+		if (this._gemini && !this.getGitHubToken() && await this._gemini.hasKey()) {
+			return (await this._gemini.getModels())[0]?.id;
+		}
+		return undefined;
+	}
+
 	private executeStreamChat(
 		tokenInfo: { token: string; apiEndpoint: string },
 		messages: readonly ChatMessageParam[],
@@ -384,166 +356,22 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		cancellationToken?: CancellationToken,
 		extraHeaders: Record<string, string> = {}
 	): Promise<ChatCompletionResponse> {
-		const url = new URL('/chat/completions', tokenInfo.apiEndpoint);
-		const requestBody: { model: string; stream: boolean; messages: readonly ChatMessageParam[]; tools?: readonly ToolDefinition[] } = {
+		return streamChatCompletion({
+			url: new URL('/chat/completions', tokenInfo.apiEndpoint),
+			headers: {
+				...EDITOR_HEADERS,
+				'Authorization': `Bearer ${tokenInfo.token}`,
+				'Openai-Organization': 'github-copilot',
+				'Openai-Intent': 'conversation-panel',
+				...extraHeaders
+			},
 			model,
-			stream: true,
-			messages
-		};
-
-		if (tools && tools.length > 0) {
-			requestBody.tools = tools;
-		}
-
-		const payload = JSON.stringify(requestBody);
-
-		return new Promise((resolve, reject) => {
-			let settled = false;
-			const finish = (result: ChatCompletionResponse) => {
-				if (!settled) {
-					settled = true;
-					cancelListener?.dispose();
-					resolve(result);
-				}
-			};
-			const fail = (err: Error) => {
-				if (!settled) {
-					settled = true;
-					cancelListener?.dispose();
-					reject(err);
-				}
-			};
-			const req = https.request({
-				hostname: url.hostname,
-				port: 443,
-				path: url.pathname,
-				method: 'POST',
-				headers: {
-					'Authorization': `Bearer ${tokenInfo.token}`,
-					'Content-Type': 'application/json',
-					'Content-Length': Buffer.byteLength(payload),
-					'User-Agent': 'GitHubCopilotChat/0.44.0',
-					'Editor-Version': 'vscode/1.95.0',
-					'Editor-Plugin-Version': 'copilot-chat/0.44.0',
-					'Openai-Organization': 'github-copilot',
-					'Openai-Intent': 'conversation-panel',
-					...extraHeaders
-				}
-			}, (res) => {
-				if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
-					let errBody = '';
-					res.on('data', c => errBody += c);
-					res.on('end', () => {
-						fail(new Error(`Copilot API responded with HTTP ${res.statusCode}: ${errBody}`));
-					});
-					return;
-				}
-
-				let buffer = '';
-				let fullText = '';
-				const accumulatedToolCalls: Map<number, ToolCallResult> = new Map();
-
-				const handleParsedChunk = (parsed: ChatCompletionStreamChunk) => {
-					const choice = parsed.choices?.[0];
-					if (!choice) { return; }
-
-					// 1. Text delta
-					const deltaContent = choice.delta?.content;
-					if (deltaContent) {
-						fullText += deltaContent;
-						onChunk(deltaContent);
-					}
-
-					// 2. Tool calls delta
-					const toolCalls = choice.delta?.tool_calls;
-					if (Array.isArray(toolCalls)) {
-						for (const tc of toolCalls) {
-							const idx = tc.index ?? 0;
-							if (!accumulatedToolCalls.has(idx)) {
-								accumulatedToolCalls.set(idx, {
-									id: tc.id || '',
-									type: 'function',
-									function: {
-										name: tc.function?.name || '',
-										arguments: tc.function?.arguments || ''
-									}
-								});
-							} else {
-								const existing = accumulatedToolCalls.get(idx)!;
-								if (tc.id) { existing.id += tc.id; }
-								if (tc.function?.name) { existing.function.name += tc.function.name; }
-								if (tc.function?.arguments) { existing.function.arguments += tc.function.arguments; }
-							}
-						}
-					}
-				};
-
-				res.on('data', (chunk: Buffer) => {
-					buffer += chunk.toString('utf8');
-					const lines = buffer.split('\n');
-					// Keep the incomplete trailing line in the buffer
-					buffer = lines.pop() || '';
-
-					for (const line of lines) {
-						const trimmed = line.trim();
-						if (!trimmed.startsWith('data:')) {
-							continue;
-						}
-
-						const dataStr = trimmed.slice(5).trim();
-						if (dataStr === '[DONE]') {
-							const toolCalls = Array.from(accumulatedToolCalls.values());
-							finish({
-								content: fullText,
-								toolCalls: toolCalls.length > 0 ? toolCalls : undefined
-							});
-							return;
-						}
-
-						try {
-							const parsed = JSON.parse(dataStr);
-							handleParsedChunk(parsed);
-						} catch {
-							// Incomplete JSON or malformed chunk; ignore and proceed
-						}
-					}
-				});
-
-				res.on('end', () => {
-					// Flush any remaining data line
-					if (buffer.trim().startsWith('data:')) {
-						const dataStr = buffer.trim().slice(5).trim();
-						if (dataStr && dataStr !== '[DONE]') {
-							try {
-								const parsed = JSON.parse(dataStr);
-								handleParsedChunk(parsed);
-							} catch { }
-						}
-					}
-					const toolCalls = Array.from(accumulatedToolCalls.values());
-					finish({
-						content: fullText,
-						toolCalls: toolCalls.length > 0 ? toolCalls : undefined
-					});
-				});
-			});
-
-			req.on('error', (err) => {
-				fail(new Error(`Failed to send request to Copilot API: ${err.message}`));
-			});
-
-			const cancelListener = cancellationToken?.onCancellationRequested(() => {
-				req.destroy();
-				fail(new CancellationError());
-			});
-			if (cancellationToken?.isCancellationRequested) {
-				req.destroy();
-				fail(new CancellationError());
-				return;
-			}
-
-			req.write(payload);
-			req.end();
+			messages: withoutExtraContent(messages),
+			tools,
+			onText: onChunk,
+			token: cancellationToken,
+			service: 'Copilot API',
+			describeError: (status, body) => `Copilot API responded with HTTP ${status}: ${body}`,
 		});
 	}
 
@@ -589,37 +417,4 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			});
 		});
 	}
-}
-
-/**
- * Minimal JSON request helper (GET/POST) for the Copilot API.
- */
-function requestJson(method: 'GET' | 'POST', url: URL, headers: Record<string, string>, body?: unknown): Promise<unknown> {
-	const payload = body === undefined ? undefined : JSON.stringify(body);
-	return new Promise((resolve, reject) => {
-		const req = https.request(url, {
-			method,
-			headers: payload === undefined ? headers : { ...headers, 'Content-Length': Buffer.byteLength(payload) },
-		}, res => {
-			let text = '';
-			res.setEncoding('utf8');
-			res.on('data', chunk => text += chunk);
-			res.on('end', () => {
-				if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
-					reject(new Error(`${url.pathname} returned HTTP ${res.statusCode}: ${text.slice(0, 300)}`));
-					return;
-				}
-				try {
-					resolve(JSON.parse(text));
-				} catch (err) {
-					reject(err);
-				}
-			});
-		});
-		req.on('error', reject);
-		if (payload !== undefined) {
-			req.write(payload);
-		}
-		req.end();
-	});
 }
