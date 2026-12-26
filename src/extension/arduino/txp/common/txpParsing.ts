@@ -58,6 +58,14 @@ export function parseCourseMeta(courseText: string): TxpCourseMeta {
 }
 
 /**
+ * A lesson with a published summary was taught, even if the "Covers lessons" line of course.txt was not updated yet.
+ */
+export function includePublishedLessons(meta: TxpCourseMeta, lessons: readonly TxpLesson[]): TxpCourseMeta {
+	const newest = Math.max(0, ...lessons.filter(l => !l.deck).map(l => l.n));
+	return newest > (meta.lessonsCovered ?? 0) ? { ...meta, lessonsCovered: newest } : meta;
+}
+
+/**
  * Parse the `LESSONS` array in the site's `assets/course.js`. This is the list the site itself
  * uses for its navigation bar, so it is updated every time a new summary is published.
  */

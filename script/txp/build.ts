@@ -15,7 +15,7 @@ import * as esbuild from 'esbuild';
 import * as fs from 'fs';
 import * as path from 'path';
 
-const VERSION = '1.2.2'; // Raise for every release to students: installed copies update only to a higher version
+const VERSION = '1.3.0'; // Raise for every release to students: installed copies update only to a higher version
 const ALLOWED_LICENSES = ['MIT', 'ISC', '0BSD', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0'];
 
 const COPILOT_CODE = /githubcopilot\.com|copilot_internal|login\/device|Iv1\.|GitHubCopilotChat/;
@@ -71,6 +71,7 @@ function createManifest(): object {
 				// Only in this package
 				{ command: 'txp.checkForUpdates', title: 'Check for Updates' },
 				{ command: 'txp.statistics', title: 'Usage Statistics' },
+				{ command: 'txp.recommendedExtensions', title: 'Recommended Extensions' },
 			].map(c => ({ ...c, category: 'TXP Copilot' })),
 			menus: Object.fromEntries(menus),
 			configuration: { title: 'TXP Copilot', properties: Object.fromEntries(properties) },

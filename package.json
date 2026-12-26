@@ -2992,7 +2992,7 @@
 					},
 					"arduino.copilot.txp.refreshHours": {
 						"type": "number",
-						"default": 12,
+						"default": 1,
 						"minimum": 1,
 						"description": "How often (in hours) to check the course site for an updated course context and lesson list."
 					},

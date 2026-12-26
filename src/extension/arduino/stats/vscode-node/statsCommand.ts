@@ -12,9 +12,12 @@ import { IStatsService } from './statsService';
 export const STATS_COMMAND = 'txp.statistics';
 
 const DESCRIPTIONS: Record<StatRow['event'], string> = {
+	active: 'ימים עם TXP Copilot',
 	question: 'שאלות ששאלתי',
+	request: 'סוג הבקשה',
 	topic: 'נושא שהעוזר חיפש בסיכומים',
 	summary_opened: 'סיכום שנפתח',
+	summary_read: 'סיכום שהיה פתוח דקה או יותר',
 	compile_error: 'שגיאת קומפילציה',
 	fixed_after: 'קומפילציה שהצליחה אחרי כישלונות',
 	feedback: 'דירוג תשובה',
@@ -25,10 +28,13 @@ export function registerStatsCommand(stats: IStatsService): IDisposable {
 	const store = new DisposableStore();
 	store.add(vscode.commands.registerCommand(STATS_COMMAND, async () => {
 		if (stats.state === 'unavailable') {
-			vscode.window.showInformationMessage(rtl('כרגע לא נאספים נתוני שימוש.'));
+			await stats.sync(); // The teacher may have just turned it on
+		}
+		if (stats.state === 'unavailable') {
+			vscode.window.showInformationMessage(rtl('כרגע לא נאספים ולא נשלחים נתוני שימוש, כי המרצה עוד לא חיבר גיליון לנתונים.'));
 			return;
 		}
-		const isOn = stats.state === 'on';
+		const isOn = stats.state !== 'off';
 		const show = { label: 'להציג מה נשלח' };
 		const toggle = isOn
 			? { label: 'להפסיק לשלוח', description: 'הנתונים של השבוע יימחקו' }
@@ -63,10 +69,11 @@ function showReports(stats: IStatsService): void {
 </head>
 <body>
 	<h2>מה נשלח למרצה</h2>
-	<p>${stats.state === 'on' ? 'השליחה פעילה.' : 'השליחה כבויה, ושום דבר לא נשלח.'}</p>
+	<p>${stats.state !== 'off' ? 'השליחה פעילה.' : 'השליחה כבויה, ושום דבר לא נשלח.'}</p>
 	<p>למה? כדי להבין אילו נושאים ברורים ואילו קשים, ולשפר לפי זה את השיעורים הבאים ואת הקורס למחזורים הבאים.</p>
 	<ul>
 		<li>נשלחים רק הנתונים שבטבלה. השאלות, התשובות, הקוד, שמות הקבצים והמפתח שלך לא נשלחים.</li>
+		<li>את סוג הבקשה קובע Gemini כשהוא עונה. השאלה עצמה לא נשמרת בנתונים ולא נשלחת למרצה.</li>
 		<li>המספרים נשמרים בגיליון Google של המרצה.</li>
 		<li>אפשר להפסיק בכל רגע.</li>
 	</ul>

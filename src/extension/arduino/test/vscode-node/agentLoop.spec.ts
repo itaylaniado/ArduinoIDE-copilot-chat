@@ -184,7 +184,7 @@ function fakeSerial(): ISerialSessionService & { writes: string[] } {
 	};
 }
 
-function createBridge(api: FakeApi, serial = fakeSerial(), txpCourse?: object) {
+function createBridge(api: FakeApi, serial = fakeSerial(), txpCourse?: object, stats?: object) {
 	const board = {
 		getActiveBoard: () => ({ name: 'Uno', fqbn: 'arduino:avr:uno', architecture: 'avr', voltage: 5, flashBytes: 32768, sramBytes: 2048, clockSpeedMhz: 16 }),
 		getActivePort: () => '/dev/x',
@@ -197,7 +197,7 @@ function createBridge(api: FakeApi, serial = fakeSerial(), txpCourse?: object) {
 	const skills = { getSkills: async () => [], getSkill: async () => undefined };
 	// Only the members the agent loop touches are provided.
 	const bridge = new CopilotCliAgentBridge(
-		{} as never, board as never, sketch as never, {} as never, serial, api, skills as never, txpCourse as never
+		{} as never, board as never, sketch as never, {} as never, serial, api, skills as never, txpCourse as never, stats as never
 	);
 	const tools: ToolStatusEvent[] = [];
 	const text: string[] = [];
@@ -320,6 +320,24 @@ describe('TXP course mode in the agent loop', () => {
 		await createBridge(off, fakeSerial(), fakeCourse(false)).bridge.sendMessage('hello', 'm1');
 		expect(off.offeredTools[0]).not.toContain('search_course_summaries');
 		expect(off.requests[0][0].content).not.toContain('COURSE_CONTEXT_TEXT');
+	});
+
+	it('counts the kind of request without showing the mark', async () => {
+		const record = vi.fn();
+		const api = new FakeApi([{ content: 'Done.\n<!--kind:full_code-->' }, { content: 'No mark' }]);
+		const { bridge, text } = createBridge(api, fakeSerial(), fakeCourse(true), { state: 'on', record });
+		await bridge.sendMessage('write it', 'm1');
+		await bridge.sendMessage('and now?', 'm2');
+		expect(text).toEqual(['Done.\n', 'No mark']);
+		expect(record.mock.calls).toEqual([[{ event: 'request', kind: 'full_code' }], [{ event: 'request', kind: 'other' }]]);
+		expect(api.requests[0][0].content).toContain('<!--kind:');
+
+		const off = new FakeApi([{ content: 'Hi <!--kind:not_code-->' }]);
+		const quiet = createBridge(off, fakeSerial(), fakeCourse(true), { state: 'off', record });
+		await quiet.bridge.sendMessage('hello', 'm3');
+		expect(quiet.text).toEqual(['Hi ']);
+		expect(record).toHaveBeenCalledTimes(2);
+		expect(off.requests[0][0].content).not.toContain('<!--kind:');
 	});
 
 	it('runs search_course_summaries and feeds the result back to the model', async () => {

@@ -13,27 +13,31 @@ import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 import { IArduinoCliService } from '../../services/vscode-node/arduinoCliService';
 import { download, HttpStatusError, postJson } from '../../services/vscode-node/httpsClient';
 import { ITxpCourseService } from '../../txp/vscode-node/txpCourseService';
-import { addEvent, classifyCompileError, StatEvent, StatsReport, weekOf } from '../common/stats';
+import { addEvent, classifyCompileError, dayOf, NOTICE_VERSION, StatEvent, StatsReport, weekOf } from '../common/stats';
 
 /** The teacher turns statistics on and off for everyone with this file. Fixed on purpose, like the update address. */
 const CONFIG_URL = 'https://txpclass.com/copilot/stats.json';
 const APPS_SCRIPT_URL = /^https:\/\/script\.google\.com\/(?:a\/)?macros\/(?:[\w.-]+\/)?s\/[\w-]+\/exec$/;
 const STARTUP_DELAY_MS = 5_000;
-const SEND_EVERY_MS = 30 * 60 * 1000;
+const SYNC_EVERY_MS = 30 * 60 * 1000;
 /** Weeks that could not be sent are given up after this many. */
 const KEEP_WEEKS = 5;
 
-/** `unavailable`: the teacher does not collect statistics. `ask`: the student did not answer yet. */
-export type StatsState = 'unavailable' | 'ask' | 'on' | 'off';
+/** `unavailable`: the teacher does not collect statistics. `notice`: on, but the student did not confirm the notice yet. */
+export type StatsState = 'unavailable' | 'notice' | 'on' | 'off';
 
 export interface IStatsService {
 	readonly _serviceBrand: undefined;
 	readonly onDidChangeState: Event<StatsState>;
 	readonly state: StatsState;
-	/** Counts only while the student agrees. */
+	/** Counts unless the student turned it off. */
 	record(event: StatEvent): void;
 	/** Turning off also deletes this week's numbers, here and from the teacher's sheet. */
 	setEnabled(enabled: boolean): void;
+	/** The student can see the notice. Nothing is sent before that. */
+	noticeShown(): void;
+	/** Look up whether the teacher collects statistics, then send what is waiting. */
+	sync(): Promise<void>;
 	/** Exactly what is sent. */
 	getReports(): StatsReport[];
 }
@@ -47,16 +51,28 @@ export class NoStatsService implements IStatsService {
 	readonly state = 'unavailable';
 	record(): void { }
 	setEnabled(): void { }
+	noticeShown(): void { }
+	async sync(): Promise<void> { }
 	getReports(): StatsReport[] { return []; }
 }
 
+type ActiveHow = Extract<StatEvent, { event: 'active' }>['how'];
+
 interface StoredWeek extends StatsReport {
 	readonly sent: boolean;
+	/** False while no numbers of this week have left the computer, so there is nothing to delete from the sheet. */
+	readonly posted?: boolean;
 }
 
 interface Stored {
 	readonly url?: string;
+	/** Undefined until the student answers the notice. Counts as on. */
 	readonly enabled?: boolean;
+	/** Which notice the student saw and which one they confirmed, see NOTICE_VERSION. */
+	readonly shownNotice?: number;
+	readonly confirmedNotice?: number;
+	/** The last day that was counted for each kind of `active`. */
+	readonly activeDays?: Partial<Record<ActiveHow, string>>;
 	readonly weeks: readonly StoredWeek[];
 }
 
@@ -70,6 +86,7 @@ export class StatsService extends Disposable implements IStatsService {
 	private readonly _file: string;
 	private _failedCompiles = 0;
 	private _sending = false;
+	private _openedCounted = false;
 	private _lastState: StatsState;
 
 	constructor(
@@ -83,7 +100,7 @@ export class StatsService extends Disposable implements IStatsService {
 		this._register(cli.onDidCompile(({ success, output }) => this._recordCompile(success, output)));
 
 		const start = setTimeout(() => void this.sync(), STARTUP_DELAY_MS);
-		const repeat = setInterval(() => void this.send(), SEND_EVERY_MS);
+		const repeat = setInterval(() => void this.sync(), SYNC_EVERY_MS);
 		this._register({
 			dispose: () => {
 				clearTimeout(start);
@@ -93,21 +110,43 @@ export class StatsService extends Disposable implements IStatsService {
 	}
 
 	get state(): StatsState {
-		const { url, enabled } = this._read();
+		const { url, enabled, confirmedNotice } = this._read();
 		if (!url || !this._course.isEnabled()) {
 			return 'unavailable';
 		}
-		return enabled === undefined ? 'ask' : enabled ? 'on' : 'off';
+		if (enabled === false) {
+			return 'off';
+		}
+		return enabled && confirmedNotice === NOTICE_VERSION ? 'on' : 'notice';
 	}
 
 	record(event: StatEvent): void {
-		if (this.state !== 'on') {
-			return;
+		if (this._isCounting()) {
+			this._countDay('used');
+			this._add(event);
 		}
+	}
+
+	private _isCounting(): boolean {
+		const state = this.state;
+		return state === 'on' || state === 'notice';
+	}
+
+	/** Once a day, however many windows are open. */
+	private _countDay(how: ActiveHow): void {
+		const stored = this._read();
+		const today = dayOf(new Date());
+		if (stored.activeDays?.[how] !== today) {
+			this._write({ ...stored, activeDays: { ...stored.activeDays, [how]: today } });
+			this._add({ event: 'active', how });
+		}
+	}
+
+	private _add(event: StatEvent): void {
 		const { meta } = this._course.getSnapshot();
 		const stored = this._read();
 		const now = weekOf(new Date());
-		const week: StoredWeek = stored.weeks.find(w => w.week === now) ?? { version: 1, id: randomUUID(), week: now, course: '', rows: [], sent: false };
+		const week: StoredWeek = stored.weeks.find(w => w.week === now) ?? { version: 1, id: randomUUID(), week: now, course: '', rows: [], sent: false, posted: false };
 		const updated: StoredWeek = { ...week, course: meta.courseName ?? week.course, rows: addEvent(week.rows, event, meta.lessonsCovered ?? 0), sent: false };
 		this._write({ ...stored, weeks: [...stored.weeks.filter(w => w.week !== now), updated].slice(-KEEP_WEEKS) });
 	}
@@ -115,10 +154,18 @@ export class StatsService extends Disposable implements IStatsService {
 	setEnabled(enabled: boolean): void {
 		const stored = this._read();
 		// Empty totals replace what the sheet has for these ids
-		const weeks = enabled ? stored.weeks : stored.weeks.map(w => ({ ...w, rows: [], sent: false }));
-		this._write({ ...stored, enabled, weeks });
+		const weeks = enabled ? stored.weeks : stored.weeks.filter(w => w.posted !== false).map(w => ({ ...w, rows: [], sent: false }));
+		this._write({ ...stored, enabled, weeks, shownNotice: NOTICE_VERSION, confirmedNotice: enabled ? NOTICE_VERSION : undefined, activeDays: enabled ? stored.activeDays : undefined });
 		this._fireIfChanged();
 		if (!enabled) {
+			void this.send();
+		}
+	}
+
+	noticeShown(): void {
+		const stored = this._read();
+		if (stored.shownNotice !== NOTICE_VERSION) {
+			this._write({ ...stored, shownNotice: NOTICE_VERSION });
 			void this.send();
 		}
 	}
@@ -127,7 +174,6 @@ export class StatsService extends Disposable implements IStatsService {
 		return this._read().weeks.filter(w => w.rows.length > 0).map(toReport);
 	}
 
-	/** Look up where statistics go, then send what is waiting. */
 	async sync(): Promise<void> {
 		try {
 			const { url } = JSON.parse((await download(CONFIG_URL)).toString('utf8')) as { url?: unknown };
@@ -139,17 +185,23 @@ export class StatsService extends Disposable implements IStatsService {
 			// Otherwise offline: keep the address that worked last time
 		}
 		this._fireIfChanged();
+		if (!this._openedCounted && this._isCounting()) {
+			this._openedCounted = true;
+			this._countDay('opened');
+		}
 		await this.send();
 	}
 
 	async send(): Promise<void> {
-		const { url, weeks } = this._read();
-		if (!url || this._sending) {
+		const { url, weeks, enabled, shownNotice } = this._read();
+		const informed = shownNotice === NOTICE_VERSION || enabled === false;
+		if (!url || !informed || this._sending) {
 			return;
 		}
 		this._sending = true;
 		try {
 			for (const week of weeks.filter(w => !w.sent)) {
+				this._markPosted(week.id);
 				const answer = JSON.parse((await postJson(url, toReport(week))).toString('utf8')) as { ok?: boolean; error?: string };
 				if (!answer.ok) {
 					throw new Error(answer.error ?? 'The sheet did not accept the statistics.');
@@ -162,6 +214,12 @@ export class StatsService extends Disposable implements IStatsService {
 		} finally {
 			this._sending = false;
 		}
+	}
+
+	/** Before sending: the numbers may arrive even if the answer gets lost. */
+	private _markPosted(id: string): void {
+		const stored = this._read();
+		this._write({ ...stored, weeks: stored.weeks.map(w => w.id === id ? { ...w, posted: true } : w) });
 	}
 
 	private _markSent(sent: StoredWeek): void {
@@ -178,6 +236,9 @@ export class StatsService extends Disposable implements IStatsService {
 	}
 
 	private _recordCompile(success: boolean, output: string): void {
+		if (this._isCounting()) {
+			this._countDay('used');
+		}
 		if (success) {
 			if (this._failedCompiles > 0) {
 				this.record({ event: 'fixed_after', failures: this._failedCompiles });

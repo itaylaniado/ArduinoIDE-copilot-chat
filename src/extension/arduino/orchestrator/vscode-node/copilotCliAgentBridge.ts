@@ -22,6 +22,7 @@ import { ISerialTelemetryService } from '../../services/vscode-node/serialTeleme
 import { ISketchService } from '../../services/vscode-node/sketchService';
 import { ISkillsService } from '../../services/vscode-node/skillsService';
 import { ArduinoCircuitDiagramTool } from '../../tools/vscode-node/arduinoCircuitDiagramTool';
+import { REQUEST_KIND_PROMPT, RequestKindFilter } from '../../stats/common/requestKind';
 import { IStatsService } from '../../stats/vscode-node/statsService';
 import { ITxpCourseService } from '../../txp/vscode-node/txpCourseService';
 import { buildTxpSystemPrompt, createTxpAgentTools, TXP_TOOLS } from '../../txp/vscode-node/txpAssistant';
@@ -86,6 +87,7 @@ export class CopilotCliAgentBridge extends Disposable {
 	private readonly _pendingConfirmations = new Map<string, (decision: ConfirmationDecision) => void>();
 	private _cts: CancellationTokenSource | undefined;
 	private _confirmationCounter = 0;
+	private _hasEdited = false;
 
 	constructor(
 		arduinoCliService: IArduinoCliService,
@@ -96,7 +98,7 @@ export class CopilotCliAgentBridge extends Disposable {
 		private readonly chatModelService: IChatModelService,
 		private readonly skillsService: ISkillsService,
 		private readonly txpCourseService?: ITxpCourseService,
-		statsService?: IStatsService
+		private readonly statsService?: IStatsService
 	) {
 		super();
 		const tools = createAgentTools({
@@ -213,10 +215,14 @@ export class CopilotCliAgentBridge extends Disposable {
 		// TXP course mode: the course prompt goes first (it overrides the generic guidelines) and the course tools are offered.
 		const txpEnabled = !!this.txpCourseService?.isEnabled();
 		const txpPrompt = this.txpCourseService ? await buildTxpSystemPrompt(this.txpCourseService) : undefined;
-		const system: ChatMessageParam = { role: 'system', content: txpPrompt ? `${txpPrompt}${buildSystemPrompt(skills)}` : buildSystemPrompt(skills) };
+		const isCounting = txpEnabled && (this.statsService?.state === 'on' || this.statsService?.state === 'notice');
+		const system: ChatMessageParam = { role: 'system', content: `${txpPrompt ?? ''}${isCounting ? REQUEST_KIND_PROMPT : ''}${buildSystemPrompt(skills)}` };
 		const txpToolNames = new Set(TXP_TOOLS.map(t => t.function.name));
 		const toolDefinitions = [...this._tools.values()].map(t => t.definition).filter(d => txpEnabled || !txpToolNames.has(d.function.name));
 		const model = this.chatModelService.getSelectedModel();
+		// Also without counting: earlier answers in the conversation may lead the model to add a mark
+		const kindFilter = new RequestKindFilter();
+		this._hasEdited = false;
 
 		for (let step = 0; step < MAX_AGENT_STEPS; step++) {
 			if (token.isCancellationRequested) {
@@ -226,13 +232,21 @@ export class CopilotCliAgentBridge extends Disposable {
 			const response = await this.chatModelService.streamChatWithTools(
 				[system, ...this._history],
 				chunk => {
-					streamedText = true;
-					this._stream(messageId, chunk);
+					const text = kindFilter.push(chunk);
+					if (text) {
+						streamedText = true;
+						this._stream(messageId, text);
+					}
 				},
 				toolDefinitions,
 				model,
 				token
 			);
+
+			const rest = kindFilter.end();
+			if (rest) {
+				this._stream(messageId, rest);
+			}
 
 			const toolCalls: ToolCallResult[] = (response.toolCalls ?? []).map((call, i) => ({
 				...call,
@@ -241,6 +255,9 @@ export class CopilotCliAgentBridge extends Disposable {
 			this._history.push({ role: 'assistant', content: response.content || null, tool_calls: toolCalls.length > 0 ? toolCalls : undefined });
 
 			if (toolCalls.length === 0) {
+				if (isCounting) {
+					this.statsService?.record({ event: 'request', kind: kindFilter.kind ?? (this._hasEdited ? 'code_edit' : 'other') });
+				}
 				return;
 			}
 			if (streamedText) {
@@ -296,7 +313,10 @@ export class CopilotCliAgentBridge extends Disposable {
 		try {
 			const result = await tool.invoke(args, {
 				token: cts.token,
-				onFileEdited: edit => this._onDidEditFile.fire({ messageId, ...edit }),
+				onFileEdited: edit => {
+					this._hasEdited = true;
+					this._onDidEditFile.fire({ messageId, ...edit });
+				},
 			});
 			this._onDidUpdateToolStatus.fire({ ...base, status: 'done', result });
 			return result;

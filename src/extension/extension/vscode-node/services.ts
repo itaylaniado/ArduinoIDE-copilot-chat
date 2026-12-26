@@ -15,6 +15,7 @@ import { IChatModelService } from '../../arduino/services/common/chatModelServic
 import { CopilotApiService } from '../../arduino/services/vscode-node/copilotApiService';
 import { ISerialSessionService, SerialSessionService } from '../../arduino/services/vscode-node/serialSessionService';
 import { IChatHistoryService, ChatHistoryService } from '../../arduino/history/vscode-node/chatHistoryService';
+import { IRecommendedExtensionsService, NoRecommendedExtensionsService } from '../../arduino/recommend/vscode-node/recommendedExtensionsService';
 import { IStatsService, NoStatsService } from '../../arduino/stats/vscode-node/statsService';
 import { IGeminiApiService, GeminiApiService } from '../../arduino/services/vscode-node/geminiApiService';
 import { ITxpCourseService, TxpCourseService } from '../../arduino/txp/vscode-node/txpCourseService';
@@ -280,6 +281,7 @@ export function registerServices(builder: IInstantiationServiceBuilder, extensio
 	builder.define(ITxpCourseService, new SyncDescriptor(TxpCourseService));
 	builder.define(IGeminiApiService, new SyncDescriptor(GeminiApiService));
 	builder.define(IStatsService, new SyncDescriptor(NoStatsService)); // Only students are asked
+	builder.define(IRecommendedExtensionsService, new SyncDescriptor(NoRecommendedExtensionsService));
 	builder.define(IChatHistoryService, new SyncDescriptor(ChatHistoryService));
 	builder.define(IChatModelService, new SyncDescriptor(CopilotApiService));
 	builder.define(ISerialSessionService, new SyncDescriptor(SerialSessionService));

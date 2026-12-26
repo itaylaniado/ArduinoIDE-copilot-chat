@@ -158,7 +158,8 @@ export class ArduinoContribution extends Disposable implements IExtensionContrib
 			course,
 			this.extensionContext?.globalState,
 			prompt => chatProvider.askAssistant(prompt),
-			lesson => this.statsService.record({ event: 'summary_opened', lesson })
+			lesson => this.statsService.record({ event: 'summary_opened', lesson }),
+			lesson => this.statsService.record({ event: 'summary_read', lesson })
 		));
 
 		const ensureEnabled = (): boolean => {

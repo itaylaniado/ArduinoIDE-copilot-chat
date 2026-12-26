@@ -89,7 +89,7 @@ In the full extension Copilot is the default, and a personal Gemini API key work
 
 This variant is set up for students of the **TXP** physical computing course ([txpclass.com](https://txpclass.com)). It is on by default (`arduino.copilot.txp.enabled`).
 
-- **Knows what the class has learned.** The assistant reads the course context file [`course.txt`](https://txpclass.com/course.txt), which the teacher updates every week. It covers what students already know, what comes later, the course vocabulary, and how the course wants help to be given. The extension checks for a new version every 12 hours (`arduino.copilot.txp.refreshHours`), keeps the last copy for offline use, and shows the version in the chat header (`TXP2027 · lessons 1–7 of 13 · updated …`). Click the header to update right away.
+- **Knows what the class has learned.** The assistant reads the course context file [`course.txt`](https://txpclass.com/course.txt), which the teacher updates every week. It covers what students already know, what comes later, the course vocabulary, and how the course wants help to be given. The extension checks for a new version every hour (`arduino.copilot.txp.refreshHours`) and counts a lesson as taught once its summary is published, keeps the last copy for offline use, and shows the version in the chat header (`TXP2027 · lessons 1–7 of 13 · updated …`). Click the header to update right away.
 - **Answers from the lesson summaries.** The assistant can search the lesson summaries (Hebrew or English questions). It answers in the course's words and links to the right lesson and section. The lesson list comes from the site itself, so new summaries appear automatically.
 - **Summaries inside the IDE.** **📖 Summaries** opens the course site beside the code (split view). **⛶** opens it as the main window. The viewer has a lesson picker, Split/Main buttons, "open in browser", and **🤖 Ask about this lesson**. Lesson links in the chat open in the viewer.
 - **Commands** (category *TXP*): *Open Lesson Summaries*, *…Beside the Code*, *…as Main Window*, *Open Lesson Summary…*, *Update Course Info Now*, *Explain Selected Code (Course Words)* (also in the editor right-click menu).
@@ -182,7 +182,13 @@ The previous version is kept in `~/.arduinoIDE/txp-copilot-backup/`.
 ```
 This creates `.build/txp-release/` with the TXP Copilot VSIX, its checksum and the installers for macOS and Windows. Raise `VERSION` in `script/txp/build.ts` for each release. Upload `latest.json` last: installed copies read it to find out about the new version.
 
-To collect opt-in usage statistics in a Google Sheet, see [script/txp/stats](script/txp/stats/README.md).
+To collect usage statistics in a Google Sheet (on by default once connected, and each student can turn them off), see [script/txp/stats](script/txp/stats/README.md).
+
+To recommend other extensions to students, give their VSIX files to this script and upload the contents of `.build/txp-recommend/` to `txpclass.com/copilot/`, with `extensions.json` last:
+```bash
+npx tsx script/txp/recommend.ts first.vsix second.vsix
+```
+TXP Copilot then shows a 🧩 button with the list, within an hour. Without `extensions.json` on the site there is no button. Check that the license of an extension allows sharing it, and try it in Arduino IDE first. Extensions that are already installed are not updated.
 
 TXP Copilot (`txpclass.txp-copilot`) holds only the Arduino chat and TXP course features, built from `standaloneExtension.ts`. Its chat runs only on the student's own Gemini API key: GitHub sign-in and Copilot models are left out, and the build fails if that code gets in. Google's [Gemini API terms](https://ai.google.dev/gemini-api/terms) require users to be 18 or older and do not allow apps aimed at, or likely to be used by, people under 18. The full extension must not be given to students: it bundles `@vscode/copilot-api` and `@anthropic-ai/claude-agent-sdk`, whose licenses do not allow sharing them in other products. The student build fails if a package without an approved license gets in. Copilot's inline code completion depends on those packages, so TXP Copilot does not have it.
 Arduino IDE has no screen for installing plugins, so to install a VSIX by hand:

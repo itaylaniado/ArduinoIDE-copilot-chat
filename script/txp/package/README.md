@@ -18,9 +18,15 @@ TXP Copilot checks txpclass.com for a newer version when the IDE starts and ever
 
 ## Usage statistics
 
-If your teacher collects statistics, TXP Copilot asks you once whether to take part. The statistics show which topics are clear and which are hard, to improve the next lessons and future classes of the course. TXP Copilot sends only counts, such as how often a topic was looked up or which kind of compile error came up, to a Google Sheet your teacher owns. It never sends your questions, answers, code, file names or key. There is no name, only a random number that changes every week, but in a small class your teacher may be able to guess who some numbers belong to.
+If your teacher collects statistics, they are on by default. TXP Copilot tells you before it sends anything, and you can turn them off at any time with the 📊 button. The statistics show which topics are clear and which are hard, to improve the next lessons and future classes of the course. TXP Copilot sends only counts, such as on how many days you used it, what kind of help you asked for, which summaries you opened, which topics were looked up and which kinds of compile error came up, to a Google Sheet your teacher owns. It never sends your questions, answers, code, file names or key. There is no name, only a random number that changes every week, but in a small class your teacher may be able to guess who some numbers belong to.
+
+Gemini picks the kind of help (for example "code editing") when it answers, and only that word is counted.
 
 Use the 📊 button to see exactly what is sent, or to stop. Stopping also deletes this week's numbers.
+
+## Recommended extensions
+
+If your teacher recommends extensions for Arduino IDE, a 🧩 button appears next to the lesson summaries. Pick one to install it from txpclass.com.
 
 ## Without a key
 

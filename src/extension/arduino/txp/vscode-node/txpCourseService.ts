@@ -12,7 +12,7 @@ import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 import { IVSCodeExtensionContext } from '../../../../platform/extContext/common/extensionContext';
 import {
 	TxpCourseMeta, TxpLesson, TxpLessonSection, TxpSearchHit,
-	parseCourseMeta, parseLessonSections, parseLessonsFromCourseJs, parseLessonsFromHomeHtml, searchSections
+	includePublishedLessons, parseCourseMeta, parseLessonSections, parseLessonsFromCourseJs, parseLessonsFromHomeHtml, searchSections
 } from '../common/txpParsing';
 
 export const TXP_CONFIG_SECTION = 'arduino.copilot.txp';
@@ -94,7 +94,7 @@ export class TxpCourseService extends Disposable implements ITxpCourseService {
 		if (this.isEnabled()) {
 			// Background refresh at startup; never blocks activation.
 			void this.refresh(false);
-			const hours = Math.max(1, this.config().get<number>('refreshHours', 12));
+			const hours = Math.max(1, this.config().get<number>('refreshHours', 1));
 			const timer = setInterval(() => void this.refresh(false), hours * 3600 * 1000);
 			this._register({ dispose: () => clearInterval(timer) });
 		}
@@ -122,18 +122,19 @@ export class TxpCourseService extends Disposable implements ITxpCourseService {
 		if (!entry || entry.url !== url) {
 			return true;
 		}
-		const hours = Math.max(1, this.config().get<number>('refreshHours', 12));
+		const hours = Math.max(1, this.config().get<number>('refreshHours', 1));
 		return Date.now() - entry.fetchedAt > hours * 3600 * 1000;
 	}
 
 	public getSnapshot(): TxpCourseSnapshot {
 		const courseText = this._course?.value;
+		const lessons = this._lessons?.value ?? [];
 		return {
 			enabled: this.isEnabled(),
 			siteUrl: this.getSiteUrl(),
 			courseText,
-			meta: courseText ? parseCourseMeta(courseText) : {},
-			lessons: this._lessons?.value ?? [],
+			meta: includePublishedLessons(courseText ? parseCourseMeta(courseText) : {}, lessons),
+			lessons,
 			fetchedAt: this._course?.fetchedAt,
 			lastError: this._lastError,
 		};

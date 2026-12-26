@@ -8,6 +8,7 @@ import { IVSCodeExtensionContext } from '../../../platform/extContext/common/ext
 import { InstantiationServiceBuilder } from '../../../util/common/services';
 import { SyncDescriptor } from '../../../util/vs/platform/instantiation/common/descriptors';
 import { ChatHistoryService, IChatHistoryService } from '../history/vscode-node/chatHistoryService';
+import { IRecommendedExtensionsService, RecommendedExtensionsService } from '../recommend/vscode-node/recommendedExtensionsService';
 import { IChatModelService } from '../services/common/chatModelService';
 import { ArduinoCliService, IArduinoCliService } from '../services/vscode-node/arduinoCliService';
 import { BoardContextService, IBoardContextService } from '../services/vscode-node/boardContextService';
@@ -43,6 +44,7 @@ export function activate(context: ExtensionContext): void {
 	builder.define(IGeminiApiService, new SyncDescriptor(GeminiApiService));
 	builder.define(IChatModelService, new SyncDescriptor(GeminiChatModelService));
 	builder.define(IStatsService, new SyncDescriptor(StatsService));
+	builder.define(IRecommendedExtensionsService, new SyncDescriptor(RecommendedExtensionsService));
 	builder.define(IChatHistoryService, new SyncDescriptor(ChatHistoryService));
 
 	const instantiationService = builder.seal();

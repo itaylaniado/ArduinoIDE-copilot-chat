@@ -8,6 +8,10 @@ import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 import { ITxpCourseService, TXP_CONFIG_SECTION } from './txpCourseService';
 import { TxpOpenSummariesArgs, TxpSummariesMode } from './txpAssistant';
 
+/** A lesson counts as read after it was in view this long. */
+const READ_AFTER_MS = 60_000;
+const READ_CHECK_MS = 5_000;
+
 const LAST_MODE_KEY = 'txp.summaries.lastMode';
 
 /** Commands that make the editor area take the whole window, tried in order (VS Code, then Theia). */
@@ -24,16 +28,44 @@ export class TxpSummariesPanel extends Disposable {
 	private _mode: TxpSummariesMode = 'split';
 	private _currentUrl = '';
 	private _currentLesson: number | undefined;
+	/** The lesson in the panel for the statistics, 0 for the first page of the site, undefined for other pages. */
+	private _visit: { readonly lesson: number | undefined; inViewMs: number } | undefined;
 
 	constructor(
 		private readonly course: ITxpCourseService,
 		private readonly globalState: vscode.Memento | undefined,
 		private readonly askAssistant: (prompt: string) => Promise<void>,
-		private readonly onDidOpenLesson: (lesson: number) => void
+		private readonly onDidOpenLesson: (lesson: number) => void,
+		private readonly onDidReadLesson: (lesson: number) => void
 	) {
 		super();
 		this._register(this.course.onDidChange(() => this.postLessons()));
 		this._register({ dispose: () => this._panel?.dispose() });
+		const timer = setInterval(() => this.checkReading(), READ_CHECK_MS);
+		this._register({ dispose: () => clearInterval(timer) });
+	}
+
+	/** Counts a visit, unless this lesson is already open. */
+	private countVisit(url: string): void {
+		const lesson = lessonFromUrl(url) ?? (url === this.course.getSiteUrl() ? 0 : undefined);
+		if (this._panel && this._visit?.lesson === lesson) {
+			return;
+		}
+		this._visit = { lesson, inViewMs: 0 };
+		if (lesson !== undefined) {
+			this.onDidOpenLesson(lesson);
+		}
+	}
+
+	private checkReading(): void {
+		const visit = this._visit;
+		if (visit?.lesson === undefined || visit.inViewMs >= READ_AFTER_MS || !this._panel?.visible || !vscode.window.state.focused) {
+			return;
+		}
+		visit.inViewMs += READ_CHECK_MS;
+		if (visit.inViewMs >= READ_AFTER_MS) {
+			this.onDidReadLesson(visit.lesson);
+		}
 	}
 
 	private defaultMode(): TxpSummariesMode {
@@ -50,9 +82,7 @@ export class TxpSummariesPanel extends Disposable {
 			?? (args.lesson ? this.course.getLessonUrl(args.lesson, args.section) : (this._currentUrl || this.course.getSiteUrl()));
 		this._currentLesson = args.lesson ?? lessonFromUrl(url) ?? this._currentLesson;
 		this._currentUrl = url;
-		if (args.lesson) {
-			this.onDidOpenLesson(args.lesson);
-		}
+		this.countVisit(url);
 
 		const column = mode === 'main' ? vscode.ViewColumn.One : vscode.ViewColumn.Beside;
 		const modeChanged = mode !== this._mode;
@@ -102,7 +132,6 @@ export class TxpSummariesPanel extends Disposable {
 				case 'selectLesson':
 					if (typeof message.lesson === 'number') {
 						this._currentLesson = message.lesson;
-						this.onDidOpenLesson(message.lesson);
 						this._currentUrl = this.course.getLessonUrl(message.lesson);
 						this.postNavigate();
 					} else {
@@ -110,6 +139,7 @@ export class TxpSummariesPanel extends Disposable {
 						this._currentUrl = this.course.getSiteUrl();
 						this.postNavigate();
 					}
+					this.countVisit(this._currentUrl);
 					break;
 				case 'setMode':
 					await this.open({ mode: message.mode === 'main' ? 'main' : 'split', url: this._currentUrl });
@@ -176,11 +206,11 @@ export class TxpSummariesPanel extends Disposable {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
 	:root {
-		--teal: #00979C;
-		--teal-light: #00b4b9;
+		/* From the IDE's color theme, as in main.css */
+		--accent: var(--vscode-button-background, #00979C);
+		--text: var(--vscode-foreground, #cccccc);
+		--border: var(--vscode-contrastBorder, color-mix(in srgb, var(--text) 18%, transparent));
 		--orange: #E47128;
-		--charcoal: #1E2327;
-		--border: #2D3237;
 	}
 	* { box-sizing: border-box; }
 	html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
@@ -189,7 +219,7 @@ export class TxpSummariesPanel extends Disposable {
 		flex-direction: column;
 		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 		font-size: 12px;
-		color: var(--vscode-foreground, #cccccc);
+		color: var(--text);
 		background: var(--vscode-editor-background, #181b1e);
 	}
 	.bar {
@@ -197,7 +227,7 @@ export class TxpSummariesPanel extends Disposable {
 		align-items: center;
 		gap: 6px;
 		padding: 6px 10px;
-		background: var(--charcoal);
+		background: var(--vscode-editorWidget-background, #1E2327);
 		border-bottom: 1px solid var(--border);
 		flex-shrink: 0;
 	}
@@ -213,16 +243,16 @@ export class TxpSummariesPanel extends Disposable {
 	select, button {
 		font: inherit;
 		font-size: 11px;
-		color: #e5e7eb;
-		background: rgba(255,255,255,.06);
-		border: 1px solid rgba(0,151,156,.4);
+		color: var(--text);
+		background: var(--vscode-dropdown-background, transparent);
+		border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
 		border-radius: 10px;
 		padding: 2px 8px;
 		cursor: pointer;
 	}
 	select { direction: rtl; max-width: 260px; }
-	button:hover, select:hover { border-color: var(--teal-light); }
-	button.active { background: var(--teal); color: #fff; border-color: var(--teal); }
+	button:hover, select:hover { border-color: var(--accent); }
+	button.active { background: var(--accent); color: var(--vscode-button-foreground, #fff); border-color: var(--accent); }
 	button.ask { border-color: var(--orange); }
 	.spacer { flex: 1; }
 	.group { display: inline-flex; gap: 2px; }
@@ -246,6 +276,14 @@ export class TxpSummariesPanel extends Disposable {
 	(function () {
 		const vscode = acquireVsCodeApi();
 		const frame = document.getElementById('site');
+		// Same as in main.js: without this, Cmd+N opens two windows
+		const isMac = /mac/i.test(navigator.platform);
+		document.addEventListener('keydown', e => {
+			const isMenuOnly = ['KeyA', 'KeyC', 'KeyV', 'KeyX', 'KeyY', 'KeyZ', 'KeyH', 'KeyQ'].includes(e.code) || (e.code === 'KeyM' && !e.shiftKey);
+			if ((isMac ? e.metaKey : e.ctrlKey && !e.altKey) && e.key.length === 1 && !isMenuOnly) {
+				e.preventDefault();
+			}
+		});
 		const select = document.getElementById('lesson');
 		const splitBtn = document.getElementById('split');
 		const mainBtn = document.getElementById('main');

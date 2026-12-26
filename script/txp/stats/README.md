@@ -1,6 +1,6 @@
 # Usage statistics for TXP Copilot
 
-Students who agree send weekly counts (topics, compile errors, ratings) to a Google Sheet you own. Until `stats.json` is on the site, nothing is collected and students are not asked.
+TXP Copilot sends weekly counts (active days, kinds of request, summaries, topics, compile errors, ratings) to a Google Sheet you own. This is on by default: students see a notice first, and can turn it off with 📊. Until `stats.json` is on the site, nothing is collected.
 
 ## Setup (once per class)
 
@@ -17,25 +17,37 @@ Students who agree send weekly counts (topics, compile errors, ratings) to a Goo
    { "url": "https://script.google.com/macros/s/.../exec" }
    ```
 
-TXP Copilot 1.2.0 or newer then asks each student once.
+TXP Copilot 1.2.4 or newer then starts counting within half an hour, or right away if you click 📊. Nothing is sent until the student has seen the notice in the chat, which appears once their Gemini key is set up. Versions 1.2.0 to 1.2.3 ask first instead.
 
-**If you change the script later**, use **Deploy > Manage deployments > Edit > New version**. A new deployment would get a different address.
+Your own copy counts too. Click 📊 and turn it off there if you do not want your numbers in the sheet.
+
+**If the script changes** (as in 1.3.0), replace all of it in Apps Script, save, and use **Deploy > Manage deployments > Edit > New version**. A new deployment would get a different address. Do this before you publish the new TXP Copilot: an old script refuses what it does not know. Copies keep refused numbers and try again for up to 5 weeks.
 
 ## Reading the sheet
 
+- **Overview**: one line per week: how many students have TXP Copilot, how many used it, and the total of each kind of use.
 - **By week**: what happened each week, starting with what touched the most students. "3 of 9" means 3 of the 9 students who sent anything that week.
 - **Whole course**: the same for the whole class, by course name (such as TXP2027), to compare lessons and classes.
 - **Data**: what arrived. The other two sheets are rebuilt from it, so do not edit them.
 
 "Lesson" is the lesson a topic or summary belongs to. For everything else it is the last lesson taught at that time. "Already taught: no" means students looked ahead.
 
+How things are counted:
+
+- **Students with TXP Copilot** opened Arduino IDE that week with it installed. **Students who used it** also asked, compiled from the chat, opened a summary or rated an answer.
+- **Kinds of request**: code editing, complete code, questions about their code, about the course, about advanced material, and not about code. Gemini picks the kind when it answers, so it is sometimes wrong. "Other" means it did not say. Commands such as `/fix` count here but not under Questions.
+- **Summaries opened / read**: read means it was in view for at least a minute. Lessons that a student clicks inside the site itself are not noticed. No lesson number means the first page of the site.
+
 Keep in mind:
 
-- Only students who agreed are counted.
+- The random number of each student changes every week, so students cannot be counted across weeks. Someone with two computers counts as two.
+- A student who never opens the TXP Copilot panel does not see the notice, so nothing is sent and they are not counted.
+
+- Students who turned statistics off are not counted.
 - Compile errors are counted only when compiling through TXP Copilot. Arduino IDE does not tell extensions about errors from its own Verify button.
 - Topics are counted only when the assistant searched the lesson summaries.
 - In a class this small you may sometimes be able to guess who a number belongs to. The students are told this. Please do not try to find out, and do not use the numbers for grading.
 
 ## Stopping
 
-Delete `stats.json` from the site. TXP Copilot stops counting the next time it starts. To delete the data, delete the sheet.
+Delete `stats.json` from the site. TXP Copilot stops counting within half an hour. To delete the data, delete the sheet.

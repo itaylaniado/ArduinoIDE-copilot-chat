@@ -20,6 +20,7 @@ import { IChatHistoryService } from '../../history/vscode-node/chatHistoryServic
 import { Disposable } from '../../../../util/vs/base/common/lifecycle';
 import { createServiceIdentifier } from '../../../../util/common/services';
 import { DEFAULT_MAIN_CSS, DEFAULT_MAIN_JS } from './webviewAssets';
+import { IRecommendedExtensionsService, RECOMMENDED_EXTENSIONS_COMMAND } from '../../recommend/vscode-node/recommendedExtensionsService';
 import { rtl } from '../../txp/common/rtl';
 import { STATS_COMMAND } from '../../stats/vscode-node/statsCommand';
 import { IStatsService } from '../../stats/vscode-node/statsService';
@@ -56,6 +57,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		@IGeminiApiService private readonly geminiApiService: IGeminiApiService,
 		@IChatHistoryService private readonly chatHistoryService: IChatHistoryService,
 		@IStatsService private readonly statsService: IStatsService,
+		@IRecommendedExtensionsService private readonly recommendedExtensions: IRecommendedExtensionsService,
 		@ITxpCourseService private readonly txpCourseService?: ITxpCourseService
 	) {
 		super();
@@ -71,6 +73,7 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 			this.statsService
 		));
 		this._register(this.statsService.onDidChangeState(() => this.postStatsState()));
+		this._register(this.recommendedExtensions.onDidChange(() => this.postRecommendedCount()));
 
 		if (this.txpCourseService) {
 			this._register(this.txpCourseService.onDidChange(snapshot => this.postCourseInfo(snapshot)));
@@ -133,6 +136,10 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		this._view?.webview.postMessage({ type: 'statsState', state: this.statsService.state });
 	}
 
+	private postRecommendedCount(): void {
+		this._view?.webview.postMessage({ type: 'recommendedCount', count: this.recommendedExtensions.count });
+	}
+
 	private postAuthStatus(): void {
 		const user = this.chatModelService.account?.getUser();
 		this._view?.webview.postMessage({ type: 'updateAuthStatus', signedIn: !!user, user: user ?? '' });
@@ -174,8 +181,20 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 					this.postStatsState();
 					break;
 				}
+				case 'getRecommendedCount': {
+					this.postRecommendedCount();
+					break;
+				}
+				case 'showRecommended': {
+					await vscode.commands.executeCommand(RECOMMENDED_EXTENSIONS_COMMAND);
+					break;
+				}
 				case 'answerStats': {
 					this.statsService.setEnabled(!!message.enabled);
+					break;
+				}
+				case 'statsNoticeShown': {
+					this.statsService.noticeShown();
 					break;
 				}
 				case 'showStats': {
@@ -679,7 +698,8 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 		<div class="txp-actions">
 			<button class="txp-btn" id="txp-open-split" title="Open the lesson summaries next to your code">📖 Summaries</button>
 			<button class="txp-btn" id="txp-open-main" title="Open the lesson summaries as the main window">⛶</button>
-			<button class="txp-btn" id="stats-btn" title="נתוני שימוש למרצה" hidden>📊</button>
+			<button class="txp-btn" id="recommended-btn" title="תוספים מומלצים להתקנה" hidden>🧩</button>
+			<button class="txp-btn" id="stats-btn" title="נתוני שימוש למרצה">📊</button>
 		</div>
 	</div>` : '';
 
@@ -698,10 +718,10 @@ export class ArduinoChatViewProvider extends Disposable implements vscode.Webvie
 
 		const statsBanner = txp ? `
 	<div class="stats-banner" id="stats-banner" dir="rtl" hidden>
-		<div>רוצים לעזור לשפר את השיעורים הבאים ואת הקורס למחזורים הבאים? כדי להבין אילו נושאים ברורים ואילו קשים, אפשר לשלוח למרצה מספרים בלבד: על אילו נושאים שאלתם ואילו שגיאות קומפילציה היו. בלי שמות, בלי שיחות ובלי קוד. הכיתה קטנה, ולכן ייתכן שהמרצה יוכל לנחש למי שייכים חלק מהמספרים. זה לא משפיע על הציון, ואפשר להפסיק בכל רגע.</div>
+		<div>TXP Copilot שולח למרצה נתוני שימוש, מספרים בלבד: באילו ימים השתמשתם בו, איזה סוג עזרה ביקשתם, אילו סיכומים פתחתם, על אילו נושאים שאלתם ואילו שגיאות קומפילציה היו. זה עוזר להבין אילו נושאים ברורים ואילו קשים, ולשפר את השיעורים הבאים ואת הקורס למחזורים הבאים. בלי שמות, בלי שיחות ובלי קוד. אפשר להפסיק בכל רגע בלחיצה על 📊.</div>
 		<div class="stats-actions">
-			<button class="txp-btn" id="stats-yes">אשמח לעזור</button>
-			<button class="txp-btn" id="stats-no">לא, תודה</button>
+			<button class="txp-btn" id="stats-yes">הבנתי</button>
+			<button class="txp-btn" id="stats-no">להפסיק לשלוח</button>
 			<button class="txp-btn" id="stats-what">מה נשלח?</button>
 		</div>
 	</div>` : '';

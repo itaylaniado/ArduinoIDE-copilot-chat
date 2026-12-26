@@ -15,13 +15,31 @@ const MAX_STUDENTS_PER_WEEK = 40;
 
 /** Allowed details of each event, and how it is called in the summary. */
 const EVENTS = {
+	active: { label: 'Days active', detail: /^(opened|used)$/ },
+	request: { label: 'Kinds of request', detail: /^(code_edit|full_code|code_question|course_question|advanced_question|not_code|other)$/ },
 	topic: { label: 'Topics looked up', detail: /^([a-z0-9][\w-]{0,59})?$/i },
 	compile_error: { label: 'Compile errors', detail: /^(missing_library|missing_semicolon|missing_bracket|not_declared|wrong_arguments|wrong_type|defined_twice|too_big|other)$/ },
 	fixed_after: { label: 'Failed compiles before it worked', detail: /^(once|twice|3_to_5|6_or_more)$/ },
 	summary_opened: { label: 'Lesson summaries opened', detail: /^$/ },
+	summary_read: { label: 'Lesson summaries read (a minute or more)', detail: /^$/ },
 	question: { label: 'Questions asked', detail: /^$/ },
 	feedback: { label: 'Answer ratings', detail: /^(helpful|not_helpful)$/ },
 };
+
+/** Columns of the Overview sheet that add up counts. */
+const OVERVIEW_COUNTS = [
+	['Questions', 'question'],
+	['Code editing', 'request', 'code_edit'],
+	['Complete code', 'request', 'full_code'],
+	['About their code', 'request', 'code_question'],
+	['About the course', 'request', 'course_question'],
+	['Advanced material', 'request', 'advanced_question'],
+	['Not about code', 'request', 'not_code'],
+	['Other', 'request', 'other'],
+	['Summaries opened', 'summary_opened'],
+	['Summaries read', 'summary_read'],
+	['Compile errors', 'compile_error'],
+];
 
 /** Open the web app address in a browser to check that it works. */
 function doGet() {
@@ -109,6 +127,18 @@ function updateSummaries() {
 	const rows = readData(getSheet('Data', DATA_HEADER));
 	const weeks = [...new Set(rows.map(row => row[0]))].sort().reverse();
 
+	const overview = weeks.map(week => {
+		const inWeek = rows.filter(row => row[0] === week);
+		// Everything except opening the IDE is use
+		const used = inWeek.filter(row => !(row[3] === 'active' && row[5] === 'opened'));
+		const count = (event, detail) => inWeek
+			.filter(row => row[3] === event && (detail === undefined || row[5] === detail))
+			.reduce((sum, row) => sum + Number(row[7]), 0);
+		const students = list => new Set(list.map(row => row[1])).size;
+		return [week, students(inWeek), students(used), ...OVERVIEW_COUNTS.map(([, event, detail]) => count(event, detail))];
+	});
+	writeSummary('Overview', ['Week starting', 'Students with TXP Copilot', 'Students who used it', ...OVERVIEW_COUNTS.map(([name]) => name)], overview);
+
 	const byWeek = weeks.flatMap(week => {
 		const inWeek = rows.filter(row => row[0] === week);
 		const students = new Set(inWeek.map(row => row[1])).size;
@@ -144,6 +174,9 @@ function describe(event, lesson, detail) {
 	if (event === 'topic' && lesson > 0) {
 		const url = SITE + 'lessons/' + String(lesson).padStart(2, '0') + '/' + (detail ? '#' + detail : '');
 		return '=HYPERLINK("' + url + '","' + (detail || 'introduction') + '")';
+	}
+	if (event === 'active') {
+		return detail === 'opened' ? 'opened Arduino IDE' : 'used TXP Copilot';
 	}
 	return detail.replace(/_/g, ' ');
 }

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it } from 'vitest';
-import { htmlToText, parseCourseMeta, parseLessonSections, parseLessonsFromCourseJs, parseLessonsFromHomeHtml, searchSections } from '../../txp/common/txpParsing';
+import { htmlToText, includePublishedLessons, parseCourseMeta, parseLessonSections, parseLessonsFromCourseJs, parseLessonsFromHomeHtml, searchSections } from '../../txp/common/txpParsing';
 
 const COURSE_HEADER = `TXP2027 · COURSE CONTEXT FOR AI ASSISTANTS
 Physical computing for students.
@@ -75,5 +75,16 @@ describe('TXP parsing', () => {
 
 	it('turns html into readable text', () => {
 		expect(htmlToText('<p>a &amp; b</p><p>c&nbsp;d</p>')).toBe('a & b\nc d');
+	});
+});
+
+describe('includePublishedLessons', () => {
+	const lesson = (n: number, deck = false) => ({ n, title: '', path: '', deck });
+
+	it('counts a published summary that course.txt does not mention yet, but not slides', () => {
+		const meta = { courseName: 'TXP2027', lessonsCovered: 7, lessonsTotal: 13 };
+		expect(includePublishedLessons(meta, [lesson(7), lesson(8), lesson(9, true)])).toEqual({ ...meta, lessonsCovered: 8 });
+		expect(includePublishedLessons(meta, [lesson(1)])).toBe(meta);
+		expect(includePublishedLessons({}, [])).toEqual({});
 	});
 });

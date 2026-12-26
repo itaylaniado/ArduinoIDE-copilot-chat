@@ -3,14 +3,33 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/*
+ * All colors come from the IDE's color theme, so light, dark and high contrast themes all work. The second
+ * value is for hosts that do not define that color. TXP orange is the only fixed color.
+ */
 :root {
-	--arduino-teal: #00979C;
-	--arduino-teal-dark: #008184;
-	--arduino-teal-light: #00b4b9;
-	--arduino-teal-subtle: rgba(0, 151, 156, 0.15);
-	--arduino-orange: #E47128;
-	--arduino-charcoal: #1E2327;
-	--arduino-border: #2D3237;
+	--accent: var(--vscode-button-background, #00979C);
+	--accent-hover: var(--vscode-button-hoverBackground, #008184);
+	--on-accent: var(--vscode-button-foreground, #ffffff);
+	--accent-text: var(--vscode-textLink-foreground, #00b4b9);
+	--accent-subtle: color-mix(in srgb, var(--accent) 12%, transparent);
+	--accent-border: color-mix(in srgb, var(--accent) 45%, transparent);
+
+	--text: var(--vscode-foreground, #cccccc);
+	--text-muted: color-mix(in srgb, var(--text) 75%, transparent);
+	--background: var(--vscode-sideBar-background, #181b1e);
+	--surface: var(--vscode-editorWidget-background, #1E2327);
+	--surface-raised: var(--vscode-editor-background, #1e1e1e);
+	--menu: var(--vscode-dropdown-background, #1E2327);
+	--border: var(--vscode-contrastBorder, color-mix(in srgb, var(--text) 18%, transparent));
+	--fill: color-mix(in srgb, var(--text) 8%, transparent);
+	--fill-strong: color-mix(in srgb, var(--text) 14%, transparent);
+	--shadow: var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+
+	--success: var(--vscode-testing-iconPassed, #4CAF50);
+	--error: var(--vscode-errorForeground, #f14c4c);
+	--orange: #E47128;
+	--orange-subtle: color-mix(in srgb, var(--orange) 15%, transparent);
 
 	--vscode-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 	--vscode-editor-font-family: 'JetBrains Mono', 'Fira Code', Menlo, Monaco, 'Courier New', monospace;
@@ -33,8 +52,8 @@ body {
 	font-family: var(--vscode-font-family);
 	font-size: 13px;
 	line-height: 1.5;
-	color: var(--vscode-foreground, #cccccc);
-	background-color: var(--vscode-sideBar-background, #181b1e);
+	color: var(--text);
+	background-color: var(--background);
 	height: 100vh;
 	display: flex;
 	flex-direction: column;
@@ -49,8 +68,8 @@ body {
 	align-items: center;
 	justify-content: space-between;
 	padding: 8px 12px;
-	background-color: var(--arduino-charcoal);
-	border-bottom: 1px solid var(--arduino-border);
+	background-color: var(--surface);
+	border-bottom: 1px solid var(--border);
 	font-size: 11px;
 }
 
@@ -63,8 +82,8 @@ body {
 }
 
 .board-chip {
-	background-color: var(--arduino-teal);
-	color: #ffffff;
+	background-color: var(--accent);
+	color: var(--on-accent);
 	padding: 2px 7px;
 	border-radius: 10px;
 	font-weight: 600;
@@ -75,13 +94,13 @@ body {
 	user-select: none;
 }
 .board-chip:hover {
-	background-color: var(--arduino-teal-light);
+	background-color: var(--accent-hover);
 	transform: scale(1.02);
 }
 
 .port-chip {
-	background-color: rgba(255, 255, 255, 0.08);
-	color: #a0a0a0;
+	background-color: var(--fill);
+	color: var(--text-muted);
 	padding: 2px 6px;
 	border-radius: 4px;
 	font-size: 10px;
@@ -89,9 +108,9 @@ body {
 }
 
 .auth-chip {
-	background-color: rgba(255, 255, 255, 0.08);
-	color: var(--vscode-foreground, #cccccc);
-	border: 1px solid rgba(255, 255, 255, 0.12);
+	background-color: var(--fill);
+	color: var(--text);
+	border: 1px solid var(--border);
 	padding: 2px 7px;
 	border-radius: 10px;
 	font-size: 10px;
@@ -102,26 +121,26 @@ body {
 	transition: background 0.15s ease, border-color 0.15s ease;
 }
 .auth-chip:hover {
-	background-color: var(--arduino-teal-subtle);
-	border-color: var(--arduino-teal);
-	color: #ffffff;
+	background-color: var(--accent-subtle);
+	border-color: var(--accent);
+	color: var(--text);
 }
 .auth-chip.signed-in {
-	border-color: rgba(0, 151, 156, 0.4);
-	color: var(--arduino-teal-light);
+	border-color: var(--accent-border);
+	color: var(--accent-text);
 }
 
 .refresh-btn {
 	background: none;
 	border: none;
-	color: var(--vscode-foreground, #cccccc);
+	color: var(--text);
 	cursor: pointer;
 	padding: 2px;
 	opacity: 0.7;
 }
 .refresh-btn:hover {
 	opacity: 1;
-	color: var(--arduino-teal);
+	color: var(--accent-text);
 }
 
 /* Chat Messages Container */
@@ -144,29 +163,29 @@ body {
 .message-sender {
 	font-size: 11px;
 	font-weight: 600;
-	color: var(--arduino-teal);
+	color: var(--accent-text);
 	display: flex;
 	align-items: center;
 	gap: 5px;
 }
 
 .message-row.user .message-sender {
-	color: #8bb2d9;
+	color: var(--text-muted);
 }
 
 .message-bubble {
 	padding: 10px 12px;
 	border-radius: 6px;
-	background-color: var(--vscode-editor-background, #1e1e1e);
-	border: 1px solid var(--vscode-widget-border, #333333);
+	background-color: var(--surface-raised);
+	border: 1px solid var(--border);
 	word-break: break-word;
 	user-select: text;
 	-webkit-user-select: text;
 }
 
 .message-row.user .message-bubble {
-	background-color: rgba(0, 151, 156, 0.08);
-	border-color: rgba(0, 151, 156, 0.3);
+	background-color: var(--accent-subtle);
+	border-color: var(--accent-border);
 }
 
 .tool-badges {
@@ -191,11 +210,11 @@ body {
 }
 .markdown-content h2, .markdown-content h3 {
 	margin: 8px 0 4px 0;
-	color: #ffffff;
+	color: var(--text);
 }
 .markdown-content code {
 	font-family: var(--vscode-editor-font-family);
-	background: rgba(255, 255, 255, 0.1);
+	background: var(--fill-strong);
 	padding: 1px 4px;
 	border-radius: 3px;
 	font-size: 11px;
@@ -209,13 +228,13 @@ table {
 	font-size: 11px;
 }
 th, td {
-	border: 1px solid var(--arduino-border);
+	border: 1px solid var(--border);
 	padding: 5px 8px;
 	text-align: left;
 }
 th {
-	background-color: var(--arduino-charcoal);
-	color: #ffffff;
+	background-color: var(--surface);
+	color: var(--text);
 	font-weight: 600;
 }
 
@@ -229,26 +248,26 @@ th {
 	border-radius: 4px;
 	font-size: 11px;
 	font-family: var(--vscode-editor-font-family);
-	background-color: rgba(0, 151, 156, 0.1);
-	border: 1px solid rgba(0, 151, 156, 0.3);
-	color: var(--arduino-teal);
+	background-color: var(--accent-subtle);
+	border: 1px solid var(--accent-border);
+	color: var(--accent-text);
 }
 
 .tool-badge.running {
-	border-color: var(--arduino-teal);
+	border-color: var(--accent);
 	animation: pulse 1.5s infinite;
 }
 
 .tool-badge.done {
-	border-color: #4CAF50;
-	color: #4CAF50;
-	background-color: rgba(76, 175, 80, 0.1);
+	border-color: var(--success);
+	color: var(--success);
+	background-color: color-mix(in srgb, var(--success) 12%, transparent);
 }
 
 .tool-badge.error {
-	border-color: var(--arduino-orange);
-	color: var(--arduino-orange);
-	background-color: rgba(228, 113, 40, 0.1);
+	border-color: var(--orange);
+	color: var(--orange);
+	background-color: var(--orange-subtle);
 }
 
 @keyframes pulse {
@@ -261,8 +280,8 @@ th {
 	margin: 8px 0;
 	border-radius: 6px;
 	overflow: hidden;
-	background-color: #14171a;
-	border: 1px solid #2d3237;
+	background-color: var(--vscode-editor-background, #14171a);
+	border: 1px solid var(--border);
 }
 
 .code-header {
@@ -270,11 +289,11 @@ th {
 	justify-content: space-between;
 	align-items: center;
 	padding: 4px 10px;
-	background-color: #1c2126;
-	border-bottom: 1px solid #2d3237;
+	background-color: var(--fill);
+	border-bottom: 1px solid var(--border);
 	font-size: 11px;
 	font-family: var(--vscode-editor-font-family);
-	color: #8c939d;
+	color: var(--text-muted);
 }
 
 .code-actions {
@@ -284,8 +303,8 @@ th {
 
 .code-action-btn {
 	background: transparent;
-	border: 1px solid #3c444d;
-	color: #cccccc;
+	border: 1px solid var(--border);
+	color: var(--text);
 	padding: 2px 6px;
 	border-radius: 3px;
 	font-size: 10px;
@@ -294,17 +313,17 @@ th {
 }
 
 .code-action-btn.apply-btn {
-	background-color: var(--arduino-teal);
-	border-color: var(--arduino-teal);
-	color: #ffffff;
+	background-color: var(--accent);
+	border-color: var(--accent);
+	color: var(--on-accent);
 }
 
 .code-action-btn:hover {
-	background-color: #2d333b;
+	background-color: var(--fill-strong);
 }
 
 .code-action-btn.apply-btn:hover {
-	background-color: var(--arduino-teal-dark);
+	background-color: var(--accent-hover);
 }
 
 pre code {
@@ -313,7 +332,7 @@ pre code {
 	font-family: var(--vscode-editor-font-family);
 	font-size: 12px;
 	overflow-x: auto;
-	color: #e6edf3;
+	color: var(--text);
 }
 
 /* Quick Action Chips */
@@ -322,8 +341,8 @@ pre code {
 	gap: 6px;
 	padding: 8px 12px;
 	overflow-x: auto;
-	background-color: var(--arduino-charcoal);
-	border-top: 1px solid var(--arduino-border);
+	background-color: var(--surface);
+	border-top: 1px solid var(--border);
 }
 
 .action-chip {
@@ -333,39 +352,39 @@ pre code {
 	padding: 4px 9px;
 	border-radius: 12px;
 	font-size: 11px;
-	background-color: rgba(255, 255, 255, 0.06);
-	border: 1px solid rgba(0, 151, 156, 0.3);
-	color: #d1d5db;
+	background-color: var(--fill);
+	border: 1px solid var(--accent-border);
+	color: var(--text);
 	cursor: pointer;
 	white-space: nowrap;
 	transition: all 0.15s;
 }
 
 .action-chip:hover {
-	background-color: var(--arduino-teal);
-	color: #ffffff;
-	border-color: var(--arduino-teal);
+	background-color: var(--accent);
+	color: var(--on-accent);
+	border-color: var(--accent);
 }
 
 /* Input Area */
 .input-container {
 	padding: 10px 12px;
-	background-color: var(--vscode-sideBar-background, #181b1e);
-	border-top: 1px solid var(--arduino-border);
+	background-color: var(--background);
+	border-top: 1px solid var(--border);
 }
 
 .input-box-wrapper {
 	display: flex;
 	align-items: flex-end;
-	background-color: var(--vscode-input-background, #1f2328);
-	border: 1px solid var(--vscode-input-border, #3c444d);
+	background-color: var(--vscode-input-background, var(--fill));
+	border: 1px solid var(--vscode-input-border, var(--border));
 	border-radius: 6px;
 	padding: 6px 8px;
 	transition: border-color 0.15s;
 }
 
 .input-box-wrapper:focus-within {
-	border-color: var(--arduino-teal);
+	border-color: var(--accent);
 }
 
 textarea#chat-input {
@@ -373,7 +392,7 @@ textarea#chat-input {
 	background: none;
 	border: none;
 	outline: none;
-	color: var(--vscode-input-foreground, #ffffff);
+	color: var(--vscode-input-foreground, var(--text));
 	font-family: var(--vscode-font-family);
 	font-size: 13px;
 	resize: none;
@@ -386,9 +405,9 @@ textarea#chat-input {
 }
 
 .send-btn {
-	background-color: var(--arduino-teal);
+	background-color: var(--accent);
 	border: none;
-	color: #ffffff;
+	color: var(--on-accent);
 	border-radius: 4px;
 	width: 26px;
 	height: 26px;
@@ -401,7 +420,7 @@ textarea#chat-input {
 }
 
 .send-btn:hover {
-	background-color: var(--arduino-teal-dark);
+	background-color: var(--accent-hover);
 }
 
 /* File Edit Notification & Undo Card */
@@ -409,8 +428,8 @@ textarea#chat-input {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	background: rgba(0, 151, 156, 0.12);
-	border: 1px solid rgba(0, 151, 156, 0.4);
+	background: var(--accent-subtle);
+	border: 1px solid var(--accent-border);
 	border-radius: 6px;
 	padding: 8px 12px;
 	margin: 6px 0;
@@ -422,24 +441,24 @@ textarea#chat-input {
 	flex-direction: column;
 	gap: 2px;
 	font-size: 12px;
-	color: #e6edf3;
+	color: var(--text);
 }
 
 .file-edit-filename {
 	font-family: var(--vscode-editor-font-family);
 	font-weight: 600;
-	color: var(--arduino-teal-light);
+	color: var(--accent-text);
 }
 
 .file-edit-explanation {
 	font-size: 11px;
-	color: #a0a8b0;
+	color: var(--text-muted);
 }
 
 .file-edit-revert-btn {
-	background: rgba(228, 113, 40, 0.15);
-	border: 1px solid var(--arduino-orange);
-	color: var(--arduino-orange);
+	background: var(--orange-subtle);
+	border: 1px solid var(--orange);
+	color: var(--orange);
 	padding: 4px 9px;
 	border-radius: 4px;
 	font-size: 11px;
@@ -450,14 +469,14 @@ textarea#chat-input {
 }
 
 .file-edit-revert-btn:hover {
-	background: var(--arduino-orange);
+	background: var(--orange);
 	color: #ffffff;
 }
 
 .file-edit-revert-btn.reverted {
-	background: rgba(76, 175, 80, 0.15);
-	border-color: #4CAF50;
-	color: #4CAF50;
+	background: color-mix(in srgb, var(--success) 12%, transparent);
+	border-color: var(--success);
+	color: var(--success);
 	cursor: default;
 }
 
@@ -468,9 +487,9 @@ textarea#chat-input {
 }
 
 .model-chip {
-	background-color: rgba(255, 255, 255, 0.08);
-	color: var(--vscode-foreground, #cccccc);
-	border: 1px solid rgba(255, 255, 255, 0.12);
+	background-color: var(--fill);
+	color: var(--text);
+	border: 1px solid var(--border);
 	padding: 2px 7px;
 	border-radius: 10px;
 	font-size: 10px;
@@ -484,9 +503,9 @@ textarea#chat-input {
 }
 
 .model-chip:hover {
-	background-color: var(--arduino-teal-subtle);
-	border-color: var(--arduino-teal);
-	color: #ffffff;
+	background-color: var(--accent-subtle);
+	border-color: var(--accent);
+	color: var(--text);
 }
 
 .model-dropdown-menu {
@@ -496,10 +515,10 @@ textarea#chat-input {
 	left: 0;
 	z-index: 1000;
 	min-width: 170px;
-	background-color: var(--arduino-charcoal);
-	border: 1px solid var(--arduino-border);
+	background-color: var(--surface);
+	border: 1px solid var(--border);
 	border-radius: 6px;
-	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+	box-shadow: 0 4px 12px var(--shadow);
 	padding: 4px;
 	flex-direction: column;
 	gap: 2px;
@@ -516,32 +535,32 @@ textarea#chat-input {
 	padding: 5px 8px;
 	border-radius: 4px;
 	font-size: 11px;
-	color: #d1d5db;
+	color: var(--text);
 	cursor: pointer;
 	transition: background-color 0.15s;
 }
 
 .model-dropdown-item:hover {
-	background-color: var(--arduino-teal-subtle);
-	color: #ffffff;
+	background-color: var(--accent-subtle);
+	color: var(--text);
 }
 
 .model-dropdown-item.active {
-	color: var(--arduino-teal-light);
+	color: var(--accent-text);
 	font-weight: 600;
 }
 
 .model-dropdown-item .model-vendor {
 	font-size: 9px;
-	color: #8c939d;
+	color: var(--text-muted);
 	margin-left: 6px;
 }
 
 /* Skills Chip & Modal */
 .skills-chip {
-	background-color: rgba(255, 255, 255, 0.08);
-	color: var(--vscode-foreground, #cccccc);
-	border: 1px solid rgba(255, 255, 255, 0.12);
+	background-color: var(--fill);
+	color: var(--text);
+	border: 1px solid var(--border);
 	padding: 2px 7px;
 	border-radius: 10px;
 	font-size: 10px;
@@ -554,9 +573,9 @@ textarea#chat-input {
 }
 
 .skills-chip:hover {
-	background-color: var(--arduino-teal-subtle);
-	border-color: var(--arduino-teal);
-	color: #ffffff;
+	background-color: var(--accent-subtle);
+	border-color: var(--accent);
+	color: var(--text);
 }
 
 .skills-modal-backdrop {
@@ -578,15 +597,15 @@ textarea#chat-input {
 }
 
 .skills-modal {
-	background-color: var(--arduino-charcoal);
-	border: 1px solid var(--arduino-border);
+	background-color: var(--surface);
+	border: 1px solid var(--border);
 	border-radius: 8px;
 	width: 90%;
 	max-width: 440px;
 	max-height: 80vh;
 	display: flex;
 	flex-direction: column;
-	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+	box-shadow: 0 8px 24px var(--shadow);
 	overflow: hidden;
 }
 
@@ -595,19 +614,19 @@ textarea#chat-input {
 	align-items: center;
 	justify-content: space-between;
 	padding: 10px 14px;
-	border-bottom: 1px solid var(--arduino-border);
+	border-bottom: 1px solid var(--border);
 }
 
 .skills-modal-title {
 	font-weight: 600;
 	font-size: 12px;
-	color: #ffffff;
+	color: var(--text);
 }
 
 .skills-modal-close-btn {
 	background: none;
 	border: none;
-	color: #8c939d;
+	color: var(--text-muted);
 	cursor: pointer;
 	font-size: 14px;
 	padding: 2px 6px;
@@ -615,24 +634,24 @@ textarea#chat-input {
 }
 
 .skills-modal-close-btn:hover {
-	color: #ffffff;
-	background-color: rgba(255, 255, 255, 0.1);
+	color: var(--text);
+	background-color: var(--fill-strong);
 }
 
 .skills-modal-desc {
 	padding: 8px 14px;
 	font-size: 11px;
-	color: #9aa2ab;
-	background-color: rgba(0, 0, 0, 0.2);
-	border-bottom: 1px solid var(--arduino-border);
+	color: var(--text-muted);
+	background-color: var(--fill);
+	border-bottom: 1px solid var(--border);
 	line-height: 1.4;
 }
 
 .skills-modal-desc code {
-	background: rgba(255, 255, 255, 0.1);
+	background: var(--fill-strong);
 	padding: 1px 4px;
 	border-radius: 3px;
-	color: var(--arduino-teal-light);
+	color: var(--accent-text);
 }
 
 .skills-list {
@@ -645,8 +664,8 @@ textarea#chat-input {
 }
 
 .skill-card {
-	background-color: rgba(255, 255, 255, 0.03);
-	border: 1px solid var(--arduino-border);
+	background-color: var(--fill);
+	border: 1px solid var(--border);
 	border-radius: 6px;
 	padding: 8px 10px;
 	display: flex;
@@ -656,8 +675,8 @@ textarea#chat-input {
 }
 
 .skill-card.enabled {
-	border-color: rgba(0, 151, 156, 0.35);
-	background-color: rgba(0, 151, 156, 0.04);
+	border-color: var(--accent-border);
+	background-color: var(--accent-subtle);
 }
 
 .skill-card-header {
@@ -669,7 +688,7 @@ textarea#chat-input {
 .skill-card-name {
 	font-weight: 600;
 	font-size: 12px;
-	color: #e6edf3;
+	color: var(--text);
 	display: flex;
 	align-items: center;
 	gap: 6px;
@@ -680,19 +699,19 @@ textarea#chat-input {
 	padding: 1px 5px;
 	border-radius: 8px;
 	font-weight: normal;
-	background-color: rgba(255, 255, 255, 0.08);
-	color: #a0a8b0;
+	background-color: var(--fill);
+	color: var(--text-muted);
 }
 
 .skill-card-badge.custom {
-	background-color: rgba(228, 113, 40, 0.2);
-	color: var(--arduino-orange);
-	border: 1px solid rgba(228, 113, 40, 0.4);
+	background-color: var(--orange-subtle);
+	color: var(--orange);
+	border: 1px solid var(--orange);
 }
 
 .skill-card-desc {
 	font-size: 11px;
-	color: #8c939d;
+	color: var(--text-muted);
 	line-height: 1.35;
 }
 
@@ -722,7 +741,7 @@ textarea#chat-input {
 	left: 0;
 	right: 0;
 	bottom: 0;
-	background-color: #3c444d;
+	background-color: var(--fill-strong);
 	transition: .2s;
 	border-radius: 16px;
 }
@@ -734,13 +753,13 @@ textarea#chat-input {
 	width: 12px;
 	left: 2px;
 	bottom: 2px;
-	background-color: white;
+	background-color: var(--surface-raised);
 	transition: .2s;
 	border-radius: 50%;
 }
 
 input:checked + .skill-slider {
-	background-color: var(--arduino-teal);
+	background-color: var(--accent);
 }
 
 input:checked + .skill-slider:before {
@@ -749,15 +768,15 @@ input:checked + .skill-slider:before {
 
 .skills-modal-footer {
 	padding: 10px 14px;
-	border-top: 1px solid var(--arduino-border);
+	border-top: 1px solid var(--border);
 	display: flex;
 	justify-content: flex-end;
 }
 
 .btn-new-skill {
-	background-color: var(--arduino-teal);
-	border: 1px solid var(--arduino-teal);
-	color: #ffffff;
+	background-color: var(--accent);
+	border: 1px solid var(--accent);
+	color: var(--on-accent);
 	padding: 5px 12px;
 	border-radius: 4px;
 	font-size: 11px;
@@ -767,7 +786,7 @@ input:checked + .skill-slider:before {
 }
 
 .btn-new-skill:hover {
-	background-color: var(--arduino-teal-dark);
+	background-color: var(--accent-hover);
 }
 
 /* ---------- TXP course mode ---------- */
@@ -778,8 +797,8 @@ input:checked + .skill-slider:before {
 	justify-content: space-between;
 	gap: 6px;
 	padding: 6px 12px;
-	background-color: var(--arduino-charcoal);
-	border-bottom: 1px solid var(--arduino-border);
+	background-color: var(--surface);
+	border-bottom: 1px solid var(--border);
 	font-size: 11px;
 }
 
@@ -788,7 +807,7 @@ input:checked + .skill-slider:before {
 	align-items: center;
 	gap: 6px;
 	min-width: 0;
-	color: var(--vscode-foreground, #cccccc);
+	color: var(--text);
 	cursor: pointer;
 	font-size: 11px;
 	white-space: nowrap;
@@ -796,10 +815,10 @@ input:checked + .skill-slider:before {
 	text-overflow: ellipsis;
 }
 .txp-course-chip:hover #txp-course-label {
-	color: var(--arduino-teal-light);
+	color: var(--accent-text);
 }
 .txp-course-chip.offline #txp-course-label {
-	color: var(--arduino-orange);
+	color: var(--orange);
 }
 
 .txp-banner .txp-course-chip {
@@ -808,7 +827,7 @@ input:checked + .skill-slider:before {
 }
 
 .txp-logo {
-	background-color: var(--arduino-orange);
+	background-color: var(--orange);
 	color: #ffffff;
 	font-weight: 700;
 	font-size: 10px;
@@ -820,14 +839,14 @@ input:checked + .skill-slider:before {
 
 .txp-actions {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 4px;
-	flex-shrink: 0;
 }
 
 .txp-btn {
-	background-color: var(--arduino-teal-subtle);
-	color: var(--arduino-teal-light);
-	border: 1px solid var(--arduino-teal);
+	background-color: var(--accent-subtle);
+	color: var(--accent-text);
+	border: 1px solid var(--accent);
 	padding: 2px 8px;
 	border-radius: 10px;
 	font-size: 10px;
@@ -836,8 +855,8 @@ input:checked + .skill-slider:before {
 	transition: background 0.15s ease;
 }
 .txp-btn:hover {
-	background-color: var(--arduino-teal);
-	color: #ffffff;
+	background-color: var(--accent);
+	color: var(--on-accent);
 }
 
 .chat-bar {
@@ -846,7 +865,7 @@ input:checked + .skill-slider:before {
 	align-items: center;
 	gap: 4px;
 	padding: 5px 12px;
-	border-bottom: 1px solid var(--arduino-border);
+	border-bottom: 1px solid var(--border);
 	font-size: 11px;
 }
 /* In a narrow panel the title gets its own line above the buttons */
@@ -876,8 +895,8 @@ input:checked + .skill-slider:before {
 
 .stats-banner {
 	padding: 8px 12px;
-	background-color: var(--arduino-teal-subtle);
-	border-bottom: 1px solid var(--arduino-border);
+	background-color: var(--accent-subtle);
+	border-bottom: 1px solid var(--border);
 	font-size: 12px;
 	line-height: 1.5;
 }
@@ -921,8 +940,8 @@ input:checked + .skill-slider:before {
 	justify-content: space-between;
 	gap: 8px;
 	padding: 8px 12px;
-	background-color: var(--arduino-teal-subtle);
-	border-bottom: 1px solid var(--arduino-border);
+	background-color: var(--accent-subtle);
+	border-bottom: 1px solid var(--border);
 	font-size: 12px;
 }
 .gemini-setup[hidden] {
@@ -930,7 +949,7 @@ input:checked + .skill-slider:before {
 }
 
 .action-chip.txp-chip {
-	border-color: var(--arduino-orange);
+	border-color: var(--orange);
 }
 
 /* Hebrew answers: each paragraph picks its own direction, code always stays left-to-right */
@@ -954,7 +973,7 @@ input:checked + .skill-slider:before {
 }
 
 .markdown-content a.md-link {
-	color: var(--arduino-teal-light);
+	color: var(--accent-text);
 	text-decoration: underline;
 	text-underline-offset: 2px;
 	cursor: pointer;
@@ -978,7 +997,7 @@ input:checked + .skill-slider:before {
 	width: 5px;
 	height: 5px;
 	border-radius: 50%;
-	background: var(--vscode-descriptionForeground, #8c939d);
+	background: var(--text-muted);
 	animation: pulse 1.2s infinite;
 }
 .thinking-indicator span:nth-child(2) { animation-delay: 0.2s; }
@@ -987,7 +1006,7 @@ input:checked + .skill-slider:before {
 .tool-row {
 	font-size: 12px;
 	border-radius: 4px;
-	color: var(--vscode-descriptionForeground, #a0a0a0);
+	color: var(--text-muted);
 }
 .tool-row summary {
 	cursor: pointer;
@@ -1001,7 +1020,7 @@ input:checked + .skill-slider:before {
 	display: none;
 }
 .tool-row summary:hover .tool-label {
-	color: var(--vscode-foreground, #cccccc);
+	color: var(--text);
 }
 .tool-icon {
 	width: 14px;
@@ -1010,10 +1029,10 @@ input:checked + .skill-slider:before {
 }
 .tool-row.running .tool-icon {
 	animation: spin 1s linear infinite;
-	color: var(--vscode-progressBar-background, var(--arduino-teal));
+	color: var(--accent-text);
 }
-.tool-row.done .tool-icon { color: var(--vscode-testing-iconPassed, #4CAF50); }
-.tool-row.error .tool-icon { color: var(--vscode-errorForeground, #f14c4c); }
+.tool-row.done .tool-icon { color: var(--success); }
+.tool-row.error .tool-icon { color: var(--error); }
 .tool-row.skipped .tool-label { text-decoration: line-through; }
 .tool-result {
 	margin: 4px 0 4px 20px;
@@ -1024,7 +1043,7 @@ input:checked + .skill-slider:before {
 	word-break: break-word;
 	font-size: 11px;
 	font-family: var(--vscode-editor-font-family);
-	background: var(--vscode-textCodeBlock-background, rgba(255, 255, 255, 0.04));
+	background: var(--fill);
 	border-radius: 4px;
 }
 .tool-result:empty { display: none; }
@@ -1035,42 +1054,42 @@ input:checked + .skill-slider:before {
 }
 
 .confirm-card {
-	border: 1px solid var(--vscode-focusBorder, var(--arduino-teal));
+	border: 1px solid var(--accent);
 	border-radius: 6px;
 	padding: 8px 10px;
-	background: var(--vscode-editorWidget-background, rgba(0, 151, 156, 0.08));
+	background: var(--accent-subtle);
 }
 .confirm-text {
 	margin-bottom: 8px;
-	color: var(--vscode-foreground, #cccccc);
+	color: var(--text);
 }
 .confirm-actions {
 	display: flex;
 	gap: 6px;
 	flex-wrap: wrap;
 	font-size: 12px;
-	color: var(--vscode-descriptionForeground, #a0a0a0);
+	color: var(--text-muted);
 }
 .confirm-btn {
 	padding: 3px 10px;
 	border-radius: 3px;
 	cursor: pointer;
 	font-size: 12px;
-	color: var(--vscode-button-secondaryForeground, #cccccc);
-	background: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.1));
+	color: var(--text);
+	background: var(--fill-strong);
 }
 .confirm-btn.primary {
-	color: var(--vscode-button-foreground, #ffffff);
-	background: var(--vscode-button-background, var(--arduino-teal));
+	color: var(--on-accent);
+	background: var(--accent);
 }
 .confirm-btn:hover { filter: brightness(1.15); }
 
 .file-edit-stat { font-family: var(--vscode-editor-font-family); font-size: 11px; }
-.file-edit-stat .added { color: var(--vscode-gitDecoration-addedResourceForeground, #4CAF50); }
-.file-edit-stat .removed { color: var(--vscode-gitDecoration-deletedResourceForeground, #f14c4c); }
+.file-edit-stat .added { color: var(--success); }
+.file-edit-stat .removed { color: var(--error); }
 
 .send-btn.stop {
-	color: var(--vscode-errorForeground, #f14c4c);
+	color: var(--error);
 }
 
 .input-container { position: relative; }
@@ -1084,9 +1103,9 @@ input:checked + .skill-slider:before {
 	overflow-y: auto;
 	z-index: 20;
 	border-radius: 6px;
-	border: 1px solid var(--vscode-editorWidget-border, var(--arduino-border));
-	background: var(--vscode-editorSuggestWidget-background, #1e2327);
-	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+	border: 1px solid var(--border);
+	background: var(--menu);
+	box-shadow: 0 4px 16px var(--shadow);
 }
 .slash-menu.open { display: block; }
 .slash-item {
@@ -1097,10 +1116,10 @@ input:checked + .skill-slider:before {
 	font-size: 12px;
 }
 .slash-item.active, .slash-item:hover {
-	background: var(--vscode-editorSuggestWidget-selectedBackground, rgba(0, 151, 156, 0.25));
+	background: var(--accent-subtle);
 }
-.slash-name { font-family: var(--vscode-editor-font-family); color: var(--vscode-textLink-foreground, var(--arduino-teal-light)); }
-.slash-desc { color: var(--vscode-descriptionForeground, #8c939d); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slash-name { font-family: var(--vscode-editor-font-family); color: var(--accent-text); }
+.slash-desc { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .serial-chip {
 	cursor: pointer;
@@ -1108,19 +1127,19 @@ input:checked + .skill-slider:before {
 	border-radius: 4px;
 	font-size: 10px;
 	font-family: var(--vscode-editor-font-family);
-	color: #a0a0a0;
-	background-color: rgba(255, 255, 255, 0.08);
+	color: var(--text-muted);
+	background-color: var(--fill);
 }
 .serial-chip.on {
-	color: var(--vscode-testing-iconPassed, #4CAF50);
-	background-color: rgba(76, 175, 80, 0.12);
+	color: var(--success);
+	background-color: color-mix(in srgb, var(--success) 12%, transparent);
 }
 
 .serial-panel {
 	display: none;
 	flex-direction: column;
-	border-top: 1px solid var(--vscode-panel-border, var(--arduino-border));
-	background: var(--vscode-terminal-background, var(--vscode-editor-background, #121417));
+	border-top: 1px solid var(--border);
+	background: var(--surface-raised);
 	max-height: 35vh;
 }
 .serial-panel.open { display: flex; }
@@ -1130,7 +1149,7 @@ input:checked + .skill-slider:before {
 	gap: 6px;
 	padding: 4px 8px;
 	font-size: 11px;
-	color: var(--vscode-descriptionForeground, #a0a0a0);
+	color: var(--text-muted);
 }
 .serial-panel-header #serial-status {
 	flex: 1;
@@ -1140,9 +1159,9 @@ input:checked + .skill-slider:before {
 }
 .serial-panel select, .serial-input {
 	font-size: 11px;
-	color: var(--vscode-input-foreground, #cccccc);
-	background: var(--vscode-input-background, rgba(255, 255, 255, 0.06));
-	border: 1px solid var(--vscode-input-border, transparent);
+	color: var(--vscode-input-foreground, var(--text));
+	background: var(--vscode-input-background, var(--fill));
+	border: 1px solid var(--vscode-input-border, var(--border));
 	border-radius: 3px;
 }
 .serial-btn {
@@ -1150,8 +1169,8 @@ input:checked + .skill-slider:before {
 	padding: 1px 8px;
 	font-size: 11px;
 	border-radius: 3px;
-	color: var(--vscode-button-secondaryForeground, #cccccc);
-	background: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.1));
+	color: var(--text);
+	background: var(--fill-strong);
 }
 .serial-output {
 	flex: 1;
@@ -1163,7 +1182,7 @@ input:checked + .skill-slider:before {
 	font-family: var(--vscode-editor-font-family);
 	white-space: pre-wrap;
 	word-break: break-all;
-	color: var(--vscode-terminal-foreground, #d4d4d4);
+	color: var(--text);
 }
 .serial-input {
 	margin: 4px 8px 6px;
@@ -1180,8 +1199,8 @@ input:checked + .skill-slider:before {
 	overscroll-behavior: contain;
 	min-width: 230px;
 	max-width: calc(100vw - 16px);
-	background-color: var(--vscode-quickInput-background, var(--arduino-charcoal));
-	border-color: var(--vscode-widget-border, var(--arduino-border));
+	background-color: var(--menu);
+	border-color: var(--border);
 }
 .model-dropdown-item {
 	gap: 12px;
@@ -1195,7 +1214,7 @@ input:checked + .skill-slider:before {
 .model-dropdown-item .model-vendor {
 	flex-shrink: 0;
 	font-size: 10px;
-	color: var(--vscode-descriptionForeground, #8c939d);
+	color: var(--text-muted);
 }
 .model-dropdown-item.auto .model-name {
 	font-weight: 600;
@@ -1210,5 +1229,5 @@ input:checked + .skill-slider:before {
 	left: 4px;
 	right: 4px;
 	bottom: -3px;
-	border-bottom: 1px solid var(--vscode-widget-border, var(--arduino-border));
+	border-bottom: 1px solid var(--border);
 }

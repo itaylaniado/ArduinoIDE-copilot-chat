@@ -43,7 +43,7 @@
 	const chatHistoryBtn = document.getElementById('chat-history-btn');
 	const newChatBtn = document.getElementById('new-chat-btn');
 	const statsBanner = document.getElementById('stats-banner');
-	const statsBtn = document.getElementById('stats-btn');
+	const recommendedBtn = document.getElementById('recommended-btn');
 	const greeting = messagesContainer ? messagesContainer.firstElementChild : null;
 	const assistantName = document.body.classList.contains('txp-mode') ? 'TXP Copilot' : 'Arduino Copilot';
 
@@ -189,12 +189,14 @@
 	vscode.postMessage({ command: 'getCommands' });
 	vscode.postMessage({ command: 'getChat' });
 	vscode.postMessage({ command: 'getStatsState' });
+	vscode.postMessage({ command: 'getRecommendedCount' });
 
 	for (const [id, message] of [
 		['stats-yes', { command: 'answerStats', enabled: true }],
 		['stats-no', { command: 'answerStats', enabled: false }],
 		['stats-what', { command: 'showStats' }],
 		['stats-btn', { command: 'showStats' }],
+		['recommended-btn', { command: 'showRecommended' }],
 	]) {
 		const btn = document.getElementById(id);
 		if (btn) {
@@ -202,10 +204,15 @@
 		}
 	}
 
-	/** Ask about statistics only after the key is set up, so there is one request at a time. */
+	/** Statistics are on by default. Nothing is sent before this notice shows, so it does not wait for a Gemini key. */
 	function renderStats() {
-		if (statsBanner) { statsBanner.hidden = statsState !== 'ask' || !hasGeminiKey; }
-		if (statsBtn) { statsBtn.hidden = statsState === 'unavailable'; }
+		if (!statsBanner) {
+			return;
+		}
+		statsBanner.hidden = statsState !== 'notice';
+		if (!statsBanner.hidden) {
+			vscode.postMessage({ command: 'statsNoticeShown' });
+		}
 	}
 
 	/** 👍 / 👎 under a new answer. Only the choice is counted. */
@@ -416,6 +423,18 @@
 		});
 	}
 
+	// Arduino IDE handles a shortcut pressed in this panel, and then its menu handles the same key again, so Cmd+N opened
+	// two windows and Cmd+U uploaded twice. This stops the menu. Shortcuts that only the menu handles are left alone.
+	const isMac = /mac/i.test(navigator.platform);
+	const menuOnlyKeys = ['KeyA', 'KeyC', 'KeyV', 'KeyX', 'KeyY', 'KeyZ', 'KeyH', 'KeyQ'];
+	document.addEventListener('keydown', e => {
+		const isShortcut = (isMac ? e.metaKey : e.ctrlKey && !e.altKey) && e.key.length === 1;
+		const isMenuOnly = menuOnlyKeys.includes(e.code) || (e.code === 'KeyM' && !e.shiftKey);
+		if (isShortcut && !isMenuOnly) {
+			e.preventDefault();
+		}
+	});
+
 	// Global copy handler so copying text from chat bubbles or code blocks works reliably
 	document.addEventListener('keydown', (e) => {
 		if ((e.metaKey || e.ctrlKey) && (e.key === 'c' || e.key === 'C')) {
@@ -489,7 +508,7 @@
 					flushRender(msg);
 					msg.row.classList.remove('working');
 					msg.row.querySelectorAll('.confirm-card:not(.answered)').forEach(card => card.remove());
-					if (statsState === 'on' && !msg.isCommand) {
+					if ((statsState === 'on' || statsState === 'notice') && !msg.isCommand) {
 						addFeedback(msg);
 					}
 				}
@@ -499,6 +518,12 @@
 			case 'statsState': {
 				statsState = message.state;
 				renderStats();
+				break;
+			}
+			case 'recommendedCount': {
+				if (recommendedBtn) {
+					recommendedBtn.hidden = message.count === 0;
+				}
 				break;
 			}
 			case 'loadChat': {
@@ -560,7 +585,6 @@
 				if (geminiSetup) {
 					geminiSetup.hidden = hasGeminiKey;
 				}
-				renderStats();
 				renderModelPicker(currentAvailableModels, currentSelectedModel);
 				break;
 			}
@@ -675,7 +699,7 @@
 		skillsList.innerHTML = '';
 
 		if (skills.length === 0) {
-			skillsList.innerHTML = '<div style="color:#8c939d; padding:10px; text-align:center;">No skills loaded.</div>';
+			skillsList.innerHTML = '<div style="color:var(--text-muted); padding:10px; text-align:center;">No skills loaded.</div>';
 			return;
 		}
 

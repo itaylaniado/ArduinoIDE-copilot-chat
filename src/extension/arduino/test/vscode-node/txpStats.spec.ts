@@ -45,6 +45,7 @@ vi.mock('../../services/vscode-node/httpsClient', () => {
 import { Emitter } from '../../../../util/vs/base/common/event';
 import type { CompileEvent } from '../../services/vscode-node/arduinoCliService';
 import { addEvent, classifyCompileError, StatRow, StatsReport, weekOf } from '../../stats/common/stats';
+import { RequestKindFilter } from '../../stats/common/requestKind';
 import { StatsService } from '../../stats/vscode-node/statsService';
 import { executeTxpTool } from '../../txp/vscode-node/txpAssistant';
 
@@ -67,6 +68,34 @@ describe('compile error kinds', () => {
 		['Sketch uses 444 bytes\\nFailed uploading: no upload port provided', undefined],
 	])('%s', (message, kind) => {
 		expect(classifyCompileError(`{\n  "compiler_err": "some warning\\n${message}\\nmore"`)).toBe(kind);
+	});
+});
+
+describe('kind of request', () => {
+	const run = (text: string, size: number) => {
+		const filter = new RequestKindFilter();
+		let shown = '';
+		for (let i = 0; i < text.length; i += size) {
+			shown += filter.push(text.slice(i, i + size));
+		}
+		return [shown + filter.end(), filter.kind];
+	};
+
+	it.each([1, 3, 7, 500])('takes the mark out of an answer in chunks of %d', size => {
+		expect(run('שלום\n<!--kind:code_edit-->', size)).toEqual(['שלום\n', 'code_edit']);
+		expect(run('a <!--kind:not_code--> b', size)).toEqual(['a  b', 'not_code']);
+		expect(run('a <!--kind:my name is Dana-->', size)).toEqual(['a ', undefined]);
+		expect(run('a <!--kind:toString-->', size)).toEqual(['a ', undefined]);
+	});
+
+	it.each([1, 3, 500])('leaves other text alone, in chunks of %d', size => {
+		for (const text of ['if (a <', '<!-- html --><b>x</b>', 'x <!--ki', `<!--kind:${'x'.repeat(100)} end`]) {
+			expect(run(text, size)).toEqual([text, undefined]);
+		}
+	});
+
+	it('does not show a mark that was cut off', () => {
+		expect(run('done <!--kind:code_', 4)).toEqual(['done ', undefined]);
 	});
 });
 
@@ -116,11 +145,60 @@ describe('StatsService', () => {
 		fs.rmSync(path.dirname(dir), { recursive: true, force: true });
 	});
 
-	it('counts and sends nothing before the student agrees, or after a no', async () => {
-		stats.record({ event: 'question' });
+	it('is on by default, but sends nothing before the notice was shown', async () => {
+		stats.record({ event: 'question' }); // Not counted: not known yet whether the teacher collects
 		await stats.sync();
-		expect(stats.state).toBe('ask');
+		expect(stats.state).toBe('notice');
 		stats.record({ event: 'question' });
+		await stats.send();
+		expect(net.posts).toEqual([]);
+		stats.noticeShown();
+		await vi.waitFor(() => expect(net.posts).toHaveLength(1));
+		expect(lastPost().rows).toMatchObject([{ event: 'active', detail: 'opened' }, { event: 'active', detail: 'used' }, { event: 'question', count: 1 }]);
+		expect(stats.state).toBe('notice');
+		stats.setEnabled(true);
+		expect(stats.state).toBe('on');
+	});
+
+	it('shows the notice again after an update that sends more, but keeps a no', async () => {
+		const file = path.join(dir, 'statistics.json');
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(file, JSON.stringify({ url: URL, enabled: true, noticeShown: true, weeks: [] })); // From 1.2.4
+		await stats.sync();
+		stats.record({ event: 'question' });
+		await stats.send();
+		expect(stats.state).toBe('notice');
+		expect(net.posts).toEqual([]);
+		fs.writeFileSync(file, JSON.stringify({ url: URL, enabled: false, noticeShown: true, weeks: [] }));
+		expect(stats.state).toBe('off');
+	});
+
+	it('counts days, not starts, and tells opening from using', async () => {
+		const days = () => stats.getReports().flatMap(r => r.rows).filter(r => r.event === 'active').map(r => [r.detail, r.lesson, r.count]);
+		await stats.sync();
+		stats.dispose();
+		stats = create(); // Another window
+		await stats.sync();
+		expect(days()).toEqual([['opened', 0, 1]]);
+		compile.fire({ success: true, output: '' });
+		stats.record({ event: 'question' });
+		expect(days()).toEqual([['opened', 0, 1], ['used', 0, 1]]);
+		vi.setSystemTime(new Date(2026, 11, 25));
+		stats.record({ event: 'question' });
+		expect(days()).toEqual([['opened', 0, 1], ['used', 0, 2]]);
+	});
+
+	it('starts by itself when the teacher adds stats.json later', async () => {
+		net.config = undefined;
+		await stats.sync();
+		expect(stats.state).toBe('unavailable');
+		net.config = JSON.stringify({ url: URL });
+		await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+		expect(stats.state).toBe('notice');
+	});
+
+	it('counts and sends nothing after a no', async () => {
+		await stats.sync();
 		stats.setEnabled(false);
 		stats.record({ event: 'question' });
 		await stats.send();
@@ -151,6 +229,7 @@ describe('StatsService', () => {
 		const report = lastPost();
 		expect(Object.keys(report).sort()).toEqual(['course', 'id', 'rows', 'version', 'week']);
 		expect(report.rows.map(r => [r.event, r.lesson, r.detail, r.count])).toEqual([
+			['active', 0, 'opened', 1], ['active', 0, 'used', 1],
 			['question', 7, '', 1], ['topic', 4, 'pullup', 1], ['compile_error', 7, 'not_declared', 1],
 			['compile_error', 7, 'missing_semicolon', 1], ['fixed_after', 7, 'twice', 1], ['feedback', 7, 'helpful', 1],
 		]);
@@ -224,7 +303,7 @@ describe('changing your mind offline', () => {
 		stats.setEnabled(true);
 		net.online = true;
 		await stats.send();
-		expect(net.posts.map(p => (JSON.parse(p.body) as StatsReport).rows.length)).toEqual([1, 0]);
+		expect(net.posts.map(p => (JSON.parse(p.body) as StatsReport).rows.length)).toEqual([3, 0]);
 		stats.dispose();
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
@@ -293,6 +372,17 @@ describe('Google Apps Script', () => {
 		expect(sheets.get('Whole course')!.cells[1].slice(0, 2)).toEqual(['TXP2027', 'Topics looked up']);
 	});
 
+	it('gives an overview of each week, also with reports from before 1.3.0', () => {
+		const active = (detail: string, count = 1) => row({ event: 'active', lesson: 0, detail, count });
+		send(report(1, [active('opened', 3), active('used', 2), row({ event: 'question', detail: '', count: 5 }), row({ event: 'request', detail: 'code_edit', count: 4 }), row({ event: 'request', detail: 'not_code' })]));
+		send(report(2, [active('opened')]));
+		send(report(3, [row({ event: 'question', detail: '', count: 2 }), row({ event: 'summary_opened', detail: '', lesson: 0 })]));
+		const [header, week] = sheets.get('Overview')!.cells;
+		expect(Object.fromEntries(header.map((name, i) => [name, week[i]]))).toMatchObject({
+			'Students with TXP Copilot': 3, 'Students who used it': 2, 'Questions': 7, 'Code editing': 4, 'Complete code': 0, 'Not about code': 1, 'Summaries opened': 1,
+		});
+	});
+
 	it('deletes the rows of a student who stopped', () => {
 		send(report(1, [row({})]));
 		send(report(2, [row({ detail: 'bounce' })]));
@@ -325,6 +415,13 @@ describe('Google Apps Script', () => {
 		rows = addEvent(rows, { event: 'topic', lesson: 4, section: '' }, 0);
 		rows = addEvent(rows, { event: 'summary_opened', lesson: 13 }, 7);
 		rows = addEvent(rows, { event: 'question' }, 0);
+		rows = addEvent(rows, { event: 'summary_read', lesson: 0 }, 7);
+		for (const how of ['opened', 'used'] as const) {
+			rows = addEvent(rows, { event: 'active', how }, 7);
+		}
+		for (const kind of ['code_edit', 'full_code', 'code_question', 'course_question', 'advanced_question', 'not_code', 'other'] as const) {
+			rows = addEvent(rows, { event: 'request', kind }, 7);
+		}
 		rows = addEvent(rows, { event: 'feedback', helpful: false }, 7);
 		expect(send(report(1, rows))).toEqual({ ok: true });
 	});
